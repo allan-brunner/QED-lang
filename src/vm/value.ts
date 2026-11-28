@@ -6,8 +6,8 @@ export interface UpvalueDesc {
 }
 
 export interface Upvalue {
-  location: number;
-  closed?: QValue;
+  readonly locals: QValue[];
+  readonly slot: number;
 }
 
 export interface FunctionProto {
@@ -45,7 +45,7 @@ export type QValue =
   | { readonly kind: "Map"; readonly entries: Map<string, { key: QValue; value: QValue }> }
   | { readonly kind: "Deque"; readonly elements: QValue[] }
   | { readonly kind: "Heap"; readonly elements: QValue[] }
-  | { readonly kind: "Function"; readonly proto: FunctionProto; readonly upvalues?: Upvalue[] }
+  | { readonly kind: "Function"; readonly proto: FunctionProto; readonly upvalues: Upvalue[] }
   | { readonly kind: "NativeFunc"; readonly name: string; readonly fn: NativeFn }
   | { readonly kind: "BoundMethod"; readonly receiver: QValue; readonly method: QValue }
   | { readonly kind: "Class"; readonly klass: QClass }

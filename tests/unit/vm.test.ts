@@ -212,3 +212,107 @@ describe("VM & Compiler - Scopes, Blocks & Control Flow", () => {
     expect(vm.getGlobal("hit")).toEqual({ kind: "Int", value: 0 });
   });
 });
+
+describe("VM & Compiler - Functions, Recursion, Closures", () => {
+  it("runs block & expression functions, recursion, mutual recursion, and parameterless functions", () => {
+    const { vm } = runQED(`
+      // Forward call + mutual recursion
+      let even6 = isEven(6);
+      let odd6 = isOdd(6);
+      func isEven(n: Int): Boolean => n == 0 ? true : isOdd(n - 1);
+      func isOdd(n: Int): Boolean => n == 0 ? false : isEven(n - 1);
+
+      // Recursive Fibonacci
+      func fib(n: Int): Int {
+        if n <= 1 { return n; }
+        return fib(n - 1) + fib(n - 2);
+      }
+      let f10 = fib(10);
+
+      // Parameterless auto-invoked function
+      let counter = 0;
+      func nextTick: Int {
+        counter = counter + 1;
+        return counter;
+      }
+      let t1 = nextTick;
+      let t2 = nextTick;
+    `);
+
+    expect(vm.getGlobal("even6")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("odd6")).toEqual({ kind: "Boolean", value: false });
+    expect(vm.getGlobal("f10")).toEqual({ kind: "Int", value: 55 });
+    expect(vm.getGlobal("t1")).toEqual({ kind: "Int", value: 1 });
+    expect(vm.getGlobal("t2")).toEqual({ kind: "Int", value: 2 });
+  });
+
+  it("supports first-class functions, closures, mutable captured state, and nested upvalues", () => {
+    const { vm } = runQED(`
+      func add(a: Int, b: Int): Int => a + b;
+      func apply(f: (Int, Int) -> Int, x: Int, y: Int): Int => f(x, y);
+      let fnRef: (Int, Int) -> Int = add;
+      let applied = apply(fnRef, 20, 22);
+
+      // Closure escaping its parent frame with mutable captured state
+      func makeCounter(start: Int): () -> Int {
+        let count = start;
+        func inc(): Int {
+          count = count + 1;
+          return count;
+        }
+        return inc;
+      }
+
+      let c1 = makeCounter(10);
+      let c2 = makeCounter(100);
+      let a = c1();
+      let b = c1();
+      let c = c2();
+
+      // Multi-level closure (grandchild capturing grandparent & parent) + shadowing
+      let x = 1;
+      let nested: Int = {
+        let x = "shadowed";
+        func makeAdder(base: Int): (Int) -> Int {
+          func addAll(n: Int): Int => base + n + x.length;
+          return addAll;
+        }
+        let fn = makeAdder(10);
+        fn(5)
+      };
+    `);
+
+    expect(vm.getGlobal("applied")).toEqual({ kind: "Int", value: 42 });
+    expect(vm.getGlobal("a")).toEqual({ kind: "Int", value: 11 });
+    expect(vm.getGlobal("b")).toEqual({ kind: "Int", value: 12 });
+    expect(vm.getGlobal("c")).toEqual({ kind: "Int", value: 101 });
+    expect(vm.getGlobal("nested")).toEqual({ kind: "Int", value: 23 }); // 10 + 5 + 8
+  });
+
+  it("handles early returns inside nested expressions and numeric parameter/return widening", () => {
+    const { vm } = runQED(`
+      func earlyInExpr(x: Int): Int {
+        let v = 100 + (if x < 0 { return -99; } else { x });
+        return v;
+      }
+
+      func toDouble(x: Double): Double => x;
+      let rNeg = earlyInExpr(-3);
+      let rPos = earlyInExpr(7);
+      let widened = toDouble(5);
+    `);
+
+    expect(vm.getGlobal("rNeg")).toEqual({ kind: "Int", value: -99 });
+    expect(vm.getGlobal("rPos")).toEqual({ kind: "Int", value: 107 });
+    expect(vm.getGlobal("widened")).toEqual({ kind: "Double", value: 5 });
+  });
+
+  it("catches infinite recursion with a clean RuntimeError", () => {
+    const analysis = analyze("func boom(n: Int): Int => boom(n + 1);\nlet x = boom(0);");
+    expect(analysis.diagnostics).toEqual([]);
+    const proto = new Compiler().compileProgram(analysis.ast);
+    const vm = new VM({ maxCallDepth: 64 });
+
+    expect(() => vm.run(proto)).toThrow(/Stack overflow/);
+  });
+});

@@ -1,5 +1,5 @@
 import { Chunk, OPCODE_INFO, OpCode } from "./bytecode.js";
-import { QValue } from "./value.js";
+import { QValue, FunctionProto } from "./value.js";
 
 export function formatConstant(v: QValue): string {
   switch (v.kind) {
@@ -101,4 +101,18 @@ export function disassembleChunk(chunk: Chunk, name = "<script>"): string {
   }
 
   return lines.join("\n");
+}
+
+export function disassembleProgram(proto: FunctionProto): string {
+  const sections: string[] = [];
+  const visit = (p: FunctionProto) => {
+    sections.push(disassembleChunk(p.chunk, p.name));
+    for (const c of p.chunk.constants) {
+      if (c.kind === "Function") {
+        visit(c.proto);
+      }
+    }
+  };
+  visit(proto);
+  return sections.join("\n\n");
 }
