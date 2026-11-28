@@ -157,6 +157,7 @@ export class VM {
   public run(proto: FunctionProto): QValue {
     this.stack.length = 0;
     const chunk: Chunk = proto.chunk;
+    const locals: QValue[] = new Array<QValue>(proto.localCount).fill(V.void);
     let ip = 0;
     let steps = 0;
 
@@ -205,6 +206,17 @@ export class VM {
         case OpCode.DUP:
           this.stack.push(this.stack[this.stack.length - 1]);
           break;
+
+        case OpCode.GET_LOCAL: {
+          const slot = readU16();
+          this.stack.push(locals[slot]);
+          break;
+        }
+        case OpCode.SET_LOCAL: {
+          const slot = readU16();
+          locals[slot] = this.peek(0, loc);
+          break;
+        }
 
         case OpCode.DEFINE_GLOBAL: {
           const name = readStringConst();

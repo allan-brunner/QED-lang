@@ -14,6 +14,7 @@ export interface FunctionProto {
   readonly name: string;
   readonly arity: number;
   readonly hasParens: boolean;
+  readonly localCount: number;
   readonly chunk: Chunk;
   readonly upvalues: readonly UpvalueDesc[];
 }
