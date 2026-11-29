@@ -21,7 +21,7 @@ export interface FunctionProto {
 
 export interface QClass {
   readonly name: string;
-  readonly parent?: QClass;
+  parent?: QClass;
   readonly methods: Map<string, QValue>;
   fieldInit?: FunctionProto;
 }

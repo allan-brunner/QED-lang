@@ -3,11 +3,32 @@ import { analyze } from "../../src/core/analyzer.js";
 import { Compiler } from "../../src/compiler/compiler.js";
 import { disassembleChunk } from "../../src/vm/disassembler.js";
 import { RuntimeError, VM } from "../../src/vm/vm.js";
+import { tokenize } from "../../src/core/lexer.js";
+import { Parser } from "../../src/core/parser.js";
 
 function runQED(code: string) {
   const analysis = analyze(code);
   expect(analysis.diagnostics).toEqual([]);
   const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes);
+  const output: string[] = [];
+  const vm = new VM({ stdout: (line) => output.push(line) });
+  vm.run(proto);
+  return { vm, output, proto };
+}
+
+function runQEDWithModules(code: string, modules: Record<string, string>) {
+  const loader = (path: string) => {
+    const src = modules[path];
+    return src !== undefined ? new Parser(tokenize(src)).parseProgram() : undefined;
+  };
+  const analysis = analyze(code, { moduleLoader: loader });
+  expect(analysis.diagnostics).toEqual([]);
+  const proto = new Compiler().compileProgram(
+    analysis.ast,
+    false,
+    analysis.exprTypes,
+    analysis.modules
+  );
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
   vm.run(proto);
@@ -469,5 +490,135 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
     expect(vm.getGlobal("trig")).toEqual({ kind: "Double", value: 2 });
     expect(vm.getGlobal("g")).toEqual({ kind: "Int", value: 6 });
     expect(vm.getGlobal("l")).toEqual({ kind: "Int", value: 12 });
+  });
+});
+
+describe("VM & Compiler - Classes, Inheritance & Multi-File Imports", () => {
+  it("runs classes, forward inheritance, field initializers, init, overrides, and parameterless methods", () => {
+    const { vm } = runQED(`
+      class Square inherits Shape {
+        let size: Double = 0;
+
+        func init(size: Double) {
+          this.id = 42;
+          if size < 0 { return; }
+          this.size = size;
+        }
+
+        func area: Double => this.size ** 2;
+        func label(): String => "Square";
+      }
+
+      class Shape {
+        let id: Int = 1;
+        func getId(): Int => this.id;
+        func label(): String => "Shape";
+      }
+
+      class Empty {}
+
+      let sq = Square(10);
+      let area = sq.area;
+      let id = sq.getId();
+      let lbl = sq.label();
+      let negSq = Square(-5);
+      let negArea = negSq.area;
+      let e = Empty();
+      let asShape: Shape = sq;
+      let same = asShape == sq;
+    `);
+
+    expect(vm.getGlobal("area")).toEqual({ kind: "Double", value: 100 });
+    expect(vm.getGlobal("id")).toEqual({ kind: "Int", value: 42 });
+    expect(vm.getGlobal("lbl")).toEqual({ kind: "String", value: "Square" });
+    expect(vm.getGlobal("negArea")).toEqual({ kind: "Double", value: 0 });
+    expect(vm.getGlobal("same")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("e")).toMatchObject({ kind: "Instance" });
+  });
+
+  it("supports bound methods as first-class functions, closures capturing this, and field widening", () => {
+    const { vm } = runQED(`
+      class Counter {
+        let value: Double = 0;
+
+        func init(start: Double) {
+          this.value = start;
+        }
+
+        func add(delta: Double): Double {
+          this.value = this.value + delta;
+          return this.value;
+        }
+
+        func makeStepper(step: Double): () -> Double {
+          func next(): Double {
+            this.value = this.value + step;
+            return this.value;
+          }
+          return next;
+        }
+      }
+
+      let c = Counter(10);
+      let boundAdd: (Double) -> Double = c.add;
+      let afterBound = boundAdd(5);
+
+      let stepper = c.makeStepper(2.5);
+      let s1 = stepper();
+      let s2 = stepper();
+
+      c.value = 100; // Int widens to Double on member assignment
+      let widened = c.value;
+    `);
+
+    expect(vm.getGlobal("afterBound")).toEqual({ kind: "Double", value: 15 });
+    expect(vm.getGlobal("s1")).toEqual({ kind: "Double", value: 17.5 });
+    expect(vm.getGlobal("s2")).toEqual({ kind: "Double", value: 20 });
+    expect(vm.getGlobal("widened")).toEqual({ kind: "Double", value: 100 });
+  });
+
+  it("executes multi-file and diamond imports with shared state and cross-file inheritance", () => {
+    const { vm } = runQEDWithModules(
+      `
+        import "a";
+        import "b";
+
+        class Cylinder inherits Circle {
+          let height: Double = 1.0;
+          func init(r: Double, h: Double) {
+            this.r = r;
+            this.height = h;
+          }
+          func volume: Double => this.area * this.height;
+        }
+
+        let cyl = Cylinder(2, 5);
+        let vol = cyl.volume;
+        let combined = fromA() + fromB();
+      `,
+      {
+        base: `
+          import "math";
+          let initRuns = 0;
+          initRuns = initRuns + 1;
+          class Circle {
+            let r: Double = 1.0;
+            func area: Double => π * this.r ** 2;
+          }
+        `,
+        a: `
+          import "base";
+          func fromA(): Int => initRuns * 10;
+        `,
+        b: `
+          import "base";
+          func fromB(): Int => initRuns;
+        `,
+      }
+    );
+
+    // `base` executed exactly once despite diamond import through `a` and `b`
+    expect(vm.getGlobal("combined")).toEqual({ kind: "Int", value: 11 });
+    expect(vm.getGlobal("vol")).toEqual({ kind: "Double", value: Math.PI * 20 });
   });
 });

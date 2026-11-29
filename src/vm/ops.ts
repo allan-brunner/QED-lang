@@ -133,7 +133,7 @@ export function castNumeric(v: QValue, tag: NumericTag, loc: SourceLoc): QValue 
   }
 }
 
-export function valueToString(v: QValue): string {
+export function valueToString(v: QValue, seen = new Set<QValue>()): string {
   switch (v.kind) {
     case "Int":
     case "Float":
@@ -155,33 +155,46 @@ export function valueToString(v: QValue): string {
     case "Void":
       return "Void";
     case "Vector":
-      return `<${v.data.map(valueToString).join(", ")}>`;
+      return `<${v.data.map((x) => valueToString(x, seen)).join(", ")}>`;
     case "Matrix": {
       const rows: string[] = [];
       for (let r = 0; r < v.rows; r++) {
         rows.push(
           v.data
             .slice(r * v.cols, (r + 1) * v.cols)
-            .map(valueToString)
+            .map((x) => valueToString(x, seen))
             .join(", ")
         );
       }
       return `<${rows.join("; ")}>`;
     }
     case "List":
-      return `[${v.elements.map(valueToString).join(", ")}]`;
+      return `[${v.elements.map((x) => valueToString(x, seen)).join(", ")}]`;
     case "Set":
-      return `{${[...v.elements.values()].map(valueToString).join(", ")}}`;
+      return `{${[...v.elements.values()].map((x) => valueToString(x, seen)).join(", ")}}`;
     case "Map": {
       const pairs = [...v.entries.values()].map(
-        (e) => `${valueToString(e.key)}: ${valueToString(e.value)}`
+        (e) => `${valueToString(e.key, seen)}: ${valueToString(e.value, seen)}`
       );
       return `{${pairs.join(", ")}}`;
     }
     case "Deque":
-      return `Deque([${v.elements.map(valueToString).join(", ")}])`;
+      return `Deque([${v.elements.map((x) => valueToString(x, seen)).join(", ")}])`;
     case "Heap":
-      return `Heap([${heapToSortedList(v.elements).map(valueToString).join(", ")}])`;
+      return `Heap([${heapToSortedList(v.elements).map((x) => valueToString(x, seen)).join(", ")}])`;
+    case "Class":
+      return `<class ${v.klass.name}>`;
+    case "BoundMethod":
+      return `<bound method>`;
+    case "Instance": {
+      if (seen.has(v)) return `${v.klass.name} { ... }`;
+      seen.add(v);
+      const fields = [...v.fields.entries()]
+        .map(([k, val]) => `${k}: ${valueToString(val, seen)}`)
+        .join(", ");
+      seen.delete(v);
+      return fields.length > 0 ? `${v.klass.name} { ${fields} }` : `${v.klass.name} {}`;
+    }
     default:
       return `<${v.kind}>`;
   }
