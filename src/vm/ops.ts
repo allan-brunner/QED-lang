@@ -1,0 +1,1006 @@
+import { QEDError } from "../core/diagnostics.js";
+import { NO_LOC, NumericTag, OpCode, SourceLoc } from "./bytecode.js";
+import { QValue, V } from "./value.js";
+
+export const APPROX_EPSILON = 1e-9;
+
+export class RuntimeError extends QEDError {
+  constructor(message: string, loc: SourceLoc = NO_LOC) {
+    super(
+      "runtime",
+      message,
+      loc.line,
+      loc.column,
+      1,
+      `Runtime error at ${loc.line}:${loc.column}: ${message}`
+    );
+  }
+}
+
+export type NumericValue = Extract<
+  QValue,
+  { kind: "Int" | "BigInt" | "Float" | "Double" | "Complex" }
+>;
+
+const NUM_RANK: Record<NumericValue["kind"], number> = {
+  Int: 0,
+  BigInt: 1,
+  Float: 2,
+  Double: 3,
+  Complex: 4,
+};
+
+export function isNumVal(v: QValue): v is NumericValue {
+  return (
+    v.kind === "Int" ||
+    v.kind === "BigInt" ||
+    v.kind === "Float" ||
+    v.kind === "Double" ||
+    v.kind === "Complex"
+  );
+}
+
+export function promotedKind(a: NumericValue, b: NumericValue): NumericValue["kind"] {
+  if (
+    (a.kind === "BigInt" && b.kind === "Float") ||
+    (a.kind === "Float" && b.kind === "BigInt")
+  ) {
+    return "Double";
+  }
+  return NUM_RANK[a.kind] >= NUM_RANK[b.kind] ? a.kind : b.kind;
+}
+
+export function commonNumericKind(items: readonly QValue[], loc: SourceLoc): NumericValue["kind"] {
+  if (items.length === 0) return "Double";
+  let kind: NumericValue["kind"] = "Int";
+  for (let i = 0; i < items.length; i++) {
+    const el = items[i];
+    if (!isNumVal(el)) {
+      throw new RuntimeError(`Expected numeric element, got '${el.kind}'.`, loc);
+    }
+    kind = i === 0 ? el.kind : promotedKind({ kind, value: 0, re: 0, im: 0 } as NumericValue, el);
+  }
+  return kind;
+}
+
+export function asNumber(v: NumericValue): number {
+  switch (v.kind) {
+    case "Int":
+    case "Float":
+    case "Double":
+      return v.value;
+    case "BigInt":
+      return Number(v.value);
+    case "Complex":
+      return v.re;
+  }
+}
+
+export function asComplex(v: NumericValue): { re: number; im: number } {
+  return v.kind === "Complex" ? { re: v.re, im: v.im } : { re: asNumber(v), im: 0 };
+}
+
+export function asBigInt(v: NumericValue): bigint {
+  return v.kind === "BigInt" ? v.value : BigInt(Math.trunc(asNumber(v)));
+}
+
+export function asIndex(v: QValue, loc: SourceLoc): number {
+  if (v.kind === "Int") return v.value;
+  if (v.kind === "BigInt") return Number(v.value);
+  throw new RuntimeError(`Expected integer index, got '${v.kind}'.`, loc);
+}
+
+export function coerceToKind(v: QValue, kind: NumericValue["kind"], loc: SourceLoc): NumericValue {
+  if (!isNumVal(v)) throw new RuntimeError(`Expected numeric value, got '${v.kind}'.`, loc);
+  if (v.kind === kind) return v;
+  switch (kind) {
+    case "Int": return V.int(asNumber(v)) as NumericValue;
+    case "BigInt": return V.bigint(asBigInt(v)) as NumericValue;
+    case "Float": return V.float(asNumber(v)) as NumericValue;
+    case "Double": return V.double(asNumber(v)) as NumericValue;
+    case "Complex": {
+      const c = asComplex(v);
+      return V.complex(c.re, c.im) as NumericValue;
+    }
+  }
+}
+
+export function castNumeric(v: QValue, tag: NumericTag, loc: SourceLoc): QValue {
+  if (v.kind === "None") return v;
+  if (v.kind === "Vector") {
+    return { kind: "Vector", data: v.data.map((el) => castNumeric(el, tag, loc)) };
+  }
+  if (v.kind === "Matrix") {
+    return {
+      kind: "Matrix",
+      rows: v.rows,
+      cols: v.cols,
+      data: v.data.map((el) => castNumeric(el, tag, loc)),
+    };
+  }
+  if (!isNumVal(v)) {
+    throw new RuntimeError(`Cannot convert '${v.kind}' to numeric type.`, loc);
+  }
+  switch (tag) {
+    case NumericTag.Int: return V.int(asNumber(v));
+    case NumericTag.BigInt: return V.bigint(asBigInt(v));
+    case NumericTag.Float: return V.float(asNumber(v));
+    case NumericTag.Double: return V.double(asNumber(v));
+    case NumericTag.Complex: {
+      const c = asComplex(v);
+      return V.complex(c.re, c.im);
+    }
+  }
+}
+
+export function valueToString(v: QValue): string {
+  switch (v.kind) {
+    case "Int":
+    case "Float":
+    case "Double":
+      return String(v.value);
+    case "BigInt":
+      return v.value.toString();
+    case "Complex": {
+      if (v.im === 0) return String(v.re);
+      if (v.re === 0) return `${v.im}i`;
+      return v.im < 0 ? `${v.re} - ${-v.im}i` : `${v.re} + ${v.im}i`;
+    }
+    case "Boolean":
+      return v.value ? "true" : "false";
+    case "String":
+      return v.value;
+    case "None":
+      return "None";
+    case "Void":
+      return "Void";
+    case "Vector":
+      return `<${v.data.map(valueToString).join(", ")}>`;
+    case "Matrix": {
+      const rows: string[] = [];
+      for (let r = 0; r < v.rows; r++) {
+        rows.push(
+          v.data
+            .slice(r * v.cols, (r + 1) * v.cols)
+            .map(valueToString)
+            .join(", ")
+        );
+      }
+      return `<${rows.join("; ")}>`;
+    }
+    case "List":
+      return `[${v.elements.map(valueToString).join(", ")}]`;
+    case "Set":
+      return `{${[...v.elements.values()].map(valueToString).join(", ")}}`;
+    case "Map": {
+      const pairs = [...v.entries.values()].map(
+        (e) => `${valueToString(e.key)}: ${valueToString(e.value)}`
+      );
+      return `{${pairs.join(", ")}}`;
+    }
+    case "Deque":
+      return `Deque([${v.elements.map(valueToString).join(", ")}])`;
+    case "Heap":
+      return `Heap([${heapToSortedList(v.elements).map(valueToString).join(", ")}])`;
+    default:
+      return `<${v.kind}>`;
+  }
+}
+
+export function valueKey(v: QValue): string {
+  switch (v.kind) {
+    case "Int":
+    case "Float":
+    case "Double":
+      return `N:${Object.is(v.value, -0) ? 0 : v.value}`;
+    case "BigInt":
+      return `N:${v.value.toString()}`;
+    case "Complex":
+      return v.im === 0
+        ? `N:${Object.is(v.re, -0) ? 0 : v.re}`
+        : `C:${v.re},${v.im}`;
+    case "String":
+      return `S:${v.value}`;
+    case "Boolean":
+      return `B:${v.value}`;
+    case "None":
+      return "None";
+    case "Vector":
+      return `V:[${v.data.map(valueKey).join(",")}]`;
+    case "List":
+      return `L:[${v.elements.map(valueKey).join(",")}]`;
+    default:
+      return `${v.kind}:${valueToString(v)}`;
+  }
+}
+
+export function valuesEqual(a: QValue, b: QValue): boolean {
+  if (a.kind === "None" && b.kind === "None") return true;
+  if (isNumVal(a) && isNumVal(b)) {
+    if (a.kind === "BigInt" && b.kind === "BigInt") return a.value === b.value;
+    if (a.kind === "Complex" || b.kind === "Complex") {
+      const ca = asComplex(a);
+      const cb = asComplex(b);
+      return ca.re === cb.re && ca.im === cb.im;
+    }
+    return asNumber(a) === asNumber(b);
+  }
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "String":
+      return a.value === (b as typeof a).value;
+    case "Boolean":
+      return a.value === (b as typeof a).value;
+    case "Void":
+      return true;
+    case "Vector": {
+      const bv = b as typeof a;
+      return a.data.length === bv.data.length && a.data.every((x, i) => valuesEqual(x, bv.data[i]));
+    }
+    case "Matrix": {
+      const bm = b as typeof a;
+      return (
+        a.rows === bm.rows &&
+        a.cols === bm.cols &&
+        a.data.every((x, i) => valuesEqual(x, bm.data[i]))
+      );
+    }
+    case "List":
+    case "Deque": {
+      const bl = b as typeof a;
+      return (
+        a.elements.length === bl.elements.length &&
+        a.elements.every((x, i) => valuesEqual(x, bl.elements[i]))
+      );
+    }
+    case "Set": {
+      const bs = b as typeof a;
+      if (a.elements.size !== bs.elements.size) return false;
+      for (const k of a.elements.keys()) {
+        if (!bs.elements.has(k)) return false;
+      }
+      return true;
+    }
+    case "Map": {
+      const bm = b as typeof a;
+      if (a.entries.size !== bm.entries.size) return false;
+      for (const [k, entry] of a.entries) {
+        const other = bm.entries.get(k);
+        if (!other || !valuesEqual(entry.value, other.value)) return false;
+      }
+      return true;
+    }
+    default:
+      return a === b;
+  }
+}
+
+export function compareOrdered(a: QValue, b: QValue, loc: SourceLoc): number {
+  if (a.kind === "String" && b.kind === "String") {
+    return a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+  }
+  if (isNumVal(a) && isNumVal(b) && a.kind !== "Complex" && b.kind !== "Complex") {
+    if (a.kind === "BigInt" && b.kind === "BigInt") {
+      return a.value < b.value ? -1 : a.value > b.value ? 1 : 0;
+    }
+    const x = asNumber(a);
+    const y = asNumber(b);
+    return x < y ? -1 : x > y ? 1 : 0;
+  }
+  throw new RuntimeError(`Cannot order '${a.kind}' and '${b.kind}'.`, loc);
+}
+
+export function heapPush(heap: QValue[], value: QValue, loc: SourceLoc): void {
+  heap.push(value);
+  let i = heap.length - 1;
+  while (i > 0) {
+    const parent = (i - 1) >> 1;
+    if (compareOrdered(heap[i], heap[parent], loc) < 0) {
+      [heap[i], heap[parent]] = [heap[parent], heap[i]];
+      i = parent;
+    } else {
+      break;
+    }
+  }
+}
+
+export function heapPop(heap: QValue[], loc: SourceLoc): QValue {
+  if (heap.length === 0) return V.none;
+  const top = heap[0];
+  const last = heap.pop()!;
+  if (heap.length > 0) {
+    heap[0] = last;
+    let i = 0;
+    while (true) {
+      const left = 2 * i + 1;
+      const right = 2 * i + 2;
+      let smallest = i;
+      if (left < heap.length && compareOrdered(heap[left], heap[smallest], loc) < 0) {
+        smallest = left;
+      }
+      if (right < heap.length && compareOrdered(heap[right], heap[smallest], loc) < 0) {
+        smallest = right;
+      }
+      if (smallest === i) break;
+      [heap[i], heap[smallest]] = [heap[smallest], heap[i]];
+      i = smallest;
+    }
+  }
+  return top;
+}
+
+export function heapToSortedList(heap: readonly QValue[], loc: SourceLoc = NO_LOC): QValue[] {
+  const copy = [...heap];
+  const out: QValue[] = [];
+  while (copy.length > 0) {
+    out.push(heapPop(copy, loc));
+  }
+  return out;
+}
+
+export function toIterableItems(v: QValue, loc: SourceLoc): QValue[] {
+  switch (v.kind) {
+    case "List":
+    case "Deque":
+      return [...v.elements];
+    case "Set":
+      return [...v.elements.values()];
+    case "Heap":
+      return heapToSortedList(v.elements, loc);
+    case "Vector":
+      return [...v.data];
+    case "Matrix": {
+      const rows: QValue[] = [];
+      for (let r = 0; r < v.rows; r++) {
+        rows.push({ kind: "Vector", data: v.data.slice(r * v.cols, (r + 1) * v.cols) });
+      }
+      return rows;
+    }
+    case "Map":
+      return [...v.entries.values()].map((e) => e.key);
+    case "String":
+      return [...v.value].map((ch) => V.str(ch));
+    default:
+      throw new RuntimeError(`Type '${v.kind}' is not iterable.`, loc);
+  }
+}
+
+function complexPow(a: { re: number; im: number }, b: { re: number; im: number }): QValue {
+  if (a.re === 0 && a.im === 0) {
+    return b.re === 0 && b.im === 0 ? V.complex(1, 0) : V.complex(0, 0);
+  }
+  const r = Math.hypot(a.re, a.im);
+  const theta = Math.atan2(a.im, a.re);
+  const lnR = Math.log(r);
+  const expRe = b.re * lnR - b.im * theta;
+  const expIm = b.re * theta + b.im * lnR;
+  const mag = Math.exp(expRe);
+  return V.complex(mag * Math.cos(expIm), mag * Math.sin(expIm));
+}
+
+export function execFactorial(v: QValue, loc: SourceLoc): QValue {
+  if (v.kind === "Int") {
+    if (v.value < 0) throw new RuntimeError("Factorial is undefined for negative integers.", loc);
+    let acc = 1;
+    for (let i = 2; i <= v.value; i++) acc *= i;
+    return V.int(acc);
+  }
+  if (v.kind === "BigInt") {
+    if (v.value < 0n) throw new RuntimeError("Factorial is undefined for negative integers.", loc);
+    let acc = 1n;
+    for (let i = 2n; i <= v.value; i++) acc *= i;
+    return V.bigint(acc);
+  }
+  throw new RuntimeError(`Factorial requires an integer, got '${v.kind}'.`, loc);
+}
+
+export function negateValue(a: QValue, loc: SourceLoc): QValue {
+  switch (a.kind) {
+    case "Int": return V.int(-a.value);
+    case "BigInt": return V.bigint(-a.value);
+    case "Float": return V.float(-a.value);
+    case "Double": return V.double(-a.value);
+    case "Complex": return V.complex(-a.re, -a.im);
+    case "Vector": return { kind: "Vector", data: a.data.map((x) => negateValue(x, loc)) };
+    case "Matrix": return { kind: "Matrix", rows: a.rows, cols: a.cols, data: a.data.map((x) => negateValue(x, loc)) };
+    default:
+      throw new RuntimeError(`Cannot negate '${a.kind}'.`, loc);
+  }
+}
+
+export function execBinaryScalar(op: OpCode, a: NumericValue, b: NumericValue, loc: SourceLoc): NumericValue {
+  if (
+    op === OpCode.INT_DIV ||
+    op === OpCode.MOD ||
+    op === OpCode.BIT_AND ||
+    op === OpCode.BIT_OR ||
+    op === OpCode.BIT_XOR ||
+    op === OpCode.SHL ||
+    op === OpCode.SHR
+  ) {
+    if (a.kind === "BigInt" || b.kind === "BigInt") {
+      const x = asBigInt(a);
+      const y = asBigInt(b);
+      switch (op) {
+        case OpCode.INT_DIV:
+          if (y === 0n) throw new RuntimeError("Division by zero.", loc);
+          return V.bigint(x / y) as NumericValue;
+        case OpCode.MOD:
+          if (y === 0n) throw new RuntimeError("Modulo by zero.", loc);
+          return V.bigint(x % y) as NumericValue;
+        case OpCode.BIT_AND: return V.bigint(x & y) as NumericValue;
+        case OpCode.BIT_OR: return V.bigint(x | y) as NumericValue;
+        case OpCode.BIT_XOR: return V.bigint(x ^ y) as NumericValue;
+        case OpCode.SHL: return V.bigint(x << y) as NumericValue;
+        case OpCode.SHR: return V.bigint(x >> y) as NumericValue;
+      }
+    }
+    const x = asNumber(a);
+    const y = asNumber(b);
+    switch (op) {
+      case OpCode.INT_DIV:
+        if (y === 0) throw new RuntimeError("Division by zero.", loc);
+        return V.int(Math.trunc(x / y)) as NumericValue;
+      case OpCode.MOD:
+        if (y === 0) throw new RuntimeError("Modulo by zero.", loc);
+        return V.int(x % y) as NumericValue;
+      case OpCode.BIT_AND: return V.int(x & y) as NumericValue;
+      case OpCode.BIT_OR: return V.int(x | y) as NumericValue;
+      case OpCode.BIT_XOR: return V.int(x ^ y) as NumericValue;
+      case OpCode.SHL: return V.int(x << y) as NumericValue;
+      case OpCode.SHR: return V.int(x >> y) as NumericValue;
+    }
+  }
+
+  const target = promotedKind(a, b);
+
+  if (op === OpCode.DIV) {
+    if (target === "Complex") {
+      const ca = asComplex(a);
+      const cb = asComplex(b);
+      const denom = cb.re * cb.re + cb.im * cb.im;
+      if (denom === 0) throw new RuntimeError("Division by zero.", loc);
+      return V.complex(
+        (ca.re * cb.re + ca.im * cb.im) / denom,
+        (ca.im * cb.re - ca.re * cb.im) / denom
+      ) as NumericValue;
+    }
+    const x = asNumber(a);
+    const y = asNumber(b);
+    if (y === 0) throw new RuntimeError("Division by zero.", loc);
+    return (target === "Float" ? V.float(x / y) : V.double(x / y)) as NumericValue;
+  }
+
+  if (target === "Complex") {
+    const ca = asComplex(a);
+    const cb = asComplex(b);
+    switch (op) {
+      case OpCode.ADD: return V.complex(ca.re + cb.re, ca.im + cb.im) as NumericValue;
+      case OpCode.SUB: return V.complex(ca.re - cb.re, ca.im - cb.im) as NumericValue;
+      case OpCode.MUL:
+        return V.complex(ca.re * cb.re - ca.im * cb.im, ca.re * cb.im + ca.im * cb.re) as NumericValue;
+      case OpCode.POW: return complexPow(ca, cb) as NumericValue;
+    }
+  }
+
+  if (target === "BigInt") {
+    const x = asBigInt(a);
+    const y = asBigInt(b);
+    switch (op) {
+      case OpCode.ADD: return V.bigint(x + y) as NumericValue;
+      case OpCode.SUB: return V.bigint(x - y) as NumericValue;
+      case OpCode.MUL: return V.bigint(x * y) as NumericValue;
+      case OpCode.POW:
+        if (y < 0n) throw new RuntimeError("BigInt exponent cannot be negative.", loc);
+        return V.bigint(x ** y) as NumericValue;
+    }
+  }
+
+  const x = asNumber(a);
+  const y = asNumber(b);
+  const res =
+    op === OpCode.ADD ? x + y
+      : op === OpCode.SUB ? x - y
+        : op === OpCode.MUL ? x * y
+          : x ** y;
+
+  if (target === "Int") return V.int(res) as NumericValue;
+  if (target === "Float") return V.float(res) as NumericValue;
+  return V.double(res) as NumericValue;
+}
+
+type VecVal = Extract<QValue, { kind: "Vector" }>;
+type MatVal = Extract<QValue, { kind: "Matrix" }>;
+
+export function dotProduct(a: VecVal, b: VecVal, loc: SourceLoc): NumericValue {
+  if (a.data.length !== b.data.length) {
+    throw new RuntimeError(
+      `Vector dimension mismatch: ${a.data.length} vs ${b.data.length}.`,
+      loc
+    );
+  }
+  if (a.data.length === 0) return V.double(0) as NumericValue;
+  let acc = execBinaryScalar(OpCode.MUL, a.data[0] as NumericValue, b.data[0] as NumericValue, loc);
+  for (let i = 1; i < a.data.length; i++) {
+    const prod = execBinaryScalar(OpCode.MUL, a.data[i] as NumericValue, b.data[i] as NumericValue, loc);
+    acc = execBinaryScalar(OpCode.ADD, acc, prod, loc);
+  }
+  return acc;
+}
+
+export function crossProduct(a: VecVal, b: VecVal, loc: SourceLoc): VecVal {
+  if (a.data.length !== 3 || b.data.length !== 3) {
+    throw new RuntimeError(
+      `Cross product requires 3D vectors, got dimensions ${a.data.length} and ${b.data.length}.`,
+      loc
+    );
+  }
+  const [a0, a1, a2] = a.data as NumericValue[];
+  const [b0, b1, b2] = b.data as NumericValue[];
+  const c0 = execBinaryScalar(OpCode.SUB, execBinaryScalar(OpCode.MUL, a1, b2, loc), execBinaryScalar(OpCode.MUL, a2, b1, loc), loc);
+  const c1 = execBinaryScalar(OpCode.SUB, execBinaryScalar(OpCode.MUL, a2, b0, loc), execBinaryScalar(OpCode.MUL, a0, b2, loc), loc);
+  const c2 = execBinaryScalar(OpCode.SUB, execBinaryScalar(OpCode.MUL, a0, b1, loc), execBinaryScalar(OpCode.MUL, a1, b0, loc), loc);
+  return { kind: "Vector", data: [c0, c1, c2] };
+}
+
+export function matMul(a: MatVal, b: MatVal, loc: SourceLoc): MatVal {
+  if (a.cols !== b.rows) {
+    throw new RuntimeError(
+      `Matrix multiplication dimension mismatch: (${a.rows}x${a.cols}) * (${b.rows}x${b.cols}).`,
+      loc
+    );
+  }
+  const data: QValue[] = new Array(a.rows * b.cols);
+  for (let r = 0; r < a.rows; r++) {
+    for (let c = 0; c < b.cols; c++) {
+      let acc = execBinaryScalar(
+        OpCode.MUL,
+        a.data[r * a.cols] as NumericValue,
+        b.data[c] as NumericValue,
+        loc
+      );
+      for (let k = 1; k < a.cols; k++) {
+        const prod = execBinaryScalar(
+          OpCode.MUL,
+          a.data[r * a.cols + k] as NumericValue,
+          b.data[k * b.cols + c] as NumericValue,
+          loc
+        );
+        acc = execBinaryScalar(OpCode.ADD, acc, prod, loc);
+      }
+      data[r * b.cols + c] = acc;
+    }
+  }
+  return { kind: "Matrix", rows: a.rows, cols: b.cols, data };
+}
+
+export function matTranspose(m: MatVal): MatVal {
+  const data: QValue[] = new Array(m.rows * m.cols);
+  for (let r = 0; r < m.rows; r++) {
+    for (let c = 0; c < m.cols; c++) {
+      data[c * m.rows + r] = m.data[r * m.cols + c];
+    }
+  }
+  return { kind: "Matrix", rows: m.cols, cols: m.rows, data };
+}
+
+export function matTrace(m: MatVal, loc: SourceLoc): QValue {
+  if (m.rows !== m.cols) {
+    throw new RuntimeError(`Trace requires a square matrix, got ${m.rows}x${m.cols}.`, loc);
+  }
+  let acc = m.data[0] as NumericValue;
+  for (let i = 1; i < m.rows; i++) {
+    acc = execBinaryScalar(OpCode.ADD, acc, m.data[i * m.cols + i] as NumericValue, loc);
+  }
+  return acc;
+}
+
+export function matDeterminant(m: MatVal, loc: SourceLoc): QValue {
+  if (m.rows !== m.cols) {
+    throw new RuntimeError(`Determinant requires a square matrix, got ${m.rows}x${m.cols}.`, loc);
+  }
+  const n = m.rows;
+  const elemKind = commonNumericKind(m.data, loc);
+
+  if (elemKind === "Complex") {
+    const a = Array.from({ length: n }, (_, r) =>
+      Array.from({ length: n }, (_, c) => asComplex(m.data[r * n + c] as NumericValue))
+    );
+    let sign = 1;
+    let detRe = 1;
+    let detIm = 0;
+
+    for (let col = 0; col < n; col++) {
+      let pivot = col;
+      let maxMag = Math.hypot(a[col][col].re, a[col][col].im);
+      for (let r = col + 1; r < n; r++) {
+        const mag = Math.hypot(a[r][col].re, a[r][col].im);
+        if (mag > maxMag) {
+          maxMag = mag;
+          pivot = r;
+        }
+      }
+      if (maxMag < 1e-12) return V.complex(0, 0);
+      if (pivot !== col) {
+        [a[col], a[pivot]] = [a[pivot], a[col]];
+        sign = -sign;
+      }
+      const p = a[col][col];
+      const nextRe = detRe * p.re - detIm * p.im;
+      const nextIm = detRe * p.im + detIm * p.re;
+      detRe = nextRe;
+      detIm = nextIm;
+      const pDenom = p.re * p.re + p.im * p.im;
+
+      for (let r = col + 1; r < n; r++) {
+        const cur = a[r][col];
+        const fRe = (cur.re * p.re + cur.im * p.im) / pDenom;
+        const fIm = (cur.im * p.re - cur.re * p.im) / pDenom;
+        for (let c = col; c < n; c++) {
+          const v = a[col][c];
+          a[r][c] = {
+            re: a[r][c].re - (fRe * v.re - fIm * v.im),
+            im: a[r][c].im - (fRe * v.im + fIm * v.re),
+          };
+        }
+      }
+    }
+    return V.complex(sign * detRe, sign * detIm);
+  }
+
+  const a = Array.from({ length: n }, (_, r) =>
+    Array.from({ length: n }, (_, c) => asNumber(m.data[r * n + c] as NumericValue))
+  );
+  let det = 1;
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
+    }
+    if (Math.abs(a[pivot][col]) < 1e-12) {
+      return coerceToKind(V.double(0), elemKind, loc);
+    }
+    if (pivot !== col) {
+      [a[col], a[pivot]] = [a[pivot], a[col]];
+      det = -det;
+    }
+    det *= a[col][col];
+    for (let r = col + 1; r < n; r++) {
+      const factor = a[r][col] / a[col][col];
+      for (let c = col; c < n; c++) {
+        a[r][c] -= factor * a[col][c];
+      }
+    }
+  }
+  if (elemKind === "Int") return V.int(Math.round(det));
+  if (elemKind === "BigInt") return V.bigint(BigInt(Math.round(det)));
+  if (elemKind === "Float") return V.float(det);
+  return V.double(det);
+}
+
+export function matInverse(m: MatVal, loc: SourceLoc): MatVal {
+  if (m.rows !== m.cols) {
+    throw new RuntimeError(`Matrix inverse requires a square matrix, got ${m.rows}x${m.cols}.`, loc);
+  }
+  const n = m.rows;
+  const isComplex = m.data.some((x) => x.kind === "Complex");
+
+  if (isComplex) {
+    const aug = Array.from({ length: n }, (_, r) => [
+      ...Array.from({ length: n }, (_, c) => asComplex(m.data[r * n + c] as NumericValue)),
+      ...Array.from({ length: n }, (_, c) => ({ re: r === c ? 1 : 0, im: 0 })),
+    ]);
+
+    for (let col = 0; col < n; col++) {
+      let pivot = col;
+      let maxMag = Math.hypot(aug[col][col].re, aug[col][col].im);
+      for (let r = col + 1; r < n; r++) {
+        const mag = Math.hypot(aug[r][col].re, aug[r][col].im);
+        if (mag > maxMag) {
+          maxMag = mag;
+          pivot = r;
+        }
+      }
+      if (maxMag < 1e-12) {
+        throw new RuntimeError("Matrix is singular and cannot be inverted.", loc);
+      }
+      if (pivot !== col) [aug[col], aug[pivot]] = [aug[pivot], aug[col]];
+
+      const p = aug[col][col];
+      const pDenom = p.re * p.re + p.im * p.im;
+      for (let c = 0; c < 2 * n; c++) {
+        const v = aug[col][c];
+        aug[col][c] = {
+          re: (v.re * p.re + v.im * p.im) / pDenom,
+          im: (v.im * p.re - v.re * p.im) / pDenom,
+        };
+      }
+      for (let r = 0; r < n; r++) {
+        if (r === col) continue;
+        const f = aug[r][col];
+        for (let c = 0; c < 2 * n; c++) {
+          const v = aug[col][c];
+          aug[r][c] = {
+            re: aug[r][c].re - (f.re * v.re - f.im * v.im),
+            im: aug[r][c].im - (f.re * v.im + f.im * v.re),
+          };
+        }
+      }
+    }
+    const data: QValue[] = [];
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        data.push(V.complex(aug[r][n + c].re, aug[r][n + c].im));
+      }
+    }
+    return { kind: "Matrix", rows: n, cols: n, data };
+  }
+
+  const aug = Array.from({ length: n }, (_, r) => [
+    ...Array.from({ length: n }, (_, c) => asNumber(m.data[r * n + c] as NumericValue)),
+    ...Array.from({ length: n }, (_, c) => (r === c ? 1 : 0)),
+  ]);
+
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(aug[r][col]) > Math.abs(aug[pivot][col])) pivot = r;
+    }
+    if (Math.abs(aug[pivot][col]) < 1e-12) {
+      throw new RuntimeError("Matrix is singular and cannot be inverted.", loc);
+    }
+    if (pivot !== col) [aug[col], aug[pivot]] = [aug[pivot], aug[col]];
+
+    const diag = aug[col][col];
+    for (let c = 0; c < 2 * n; c++) aug[col][c] /= diag;
+
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = aug[r][col];
+      for (let c = 0; c < 2 * n; c++) aug[r][c] -= factor * aug[col][c];
+    }
+  }
+
+  const data: QValue[] = [];
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      data.push(V.double(aug[r][n + c]));
+    }
+  }
+  return { kind: "Matrix", rows: n, cols: n, data };
+}
+
+export function matPower(m: MatVal, exp: number, loc: SourceLoc): MatVal {
+  if (m.rows !== m.cols) {
+    throw new RuntimeError(`Matrix exponentiation requires a square matrix, got ${m.rows}x${m.cols}.`, loc);
+  }
+  const n = m.rows;
+  const elemKind = commonNumericKind(m.data, loc);
+  const makeId = (kind: NumericValue["kind"]): MatVal => {
+    const data: QValue[] = new Array(n * n);
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        data[r * n + c] = coerceToKind(V.int(r === c ? 1 : 0), kind, loc);
+      }
+    }
+    return { kind: "Matrix", rows: n, cols: n, data };
+  };
+
+  if (exp === 0) return makeId(elemKind);
+  let base: MatVal = exp < 0 ? matInverse(m, loc) : m;
+  let power = Math.abs(exp);
+  let acc: MatVal = makeId(exp < 0 ? "Double" : elemKind);
+
+  while (power > 0) {
+    if ((power & 1) === 1) acc = matMul(acc, base, loc);
+    power >>= 1;
+    if (power > 0) base = matMul(base, base, loc);
+  }
+  return acc;
+}
+
+export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QValue {
+  if (op === OpCode.ADD && a.kind === "String" && b.kind === "String") {
+    return V.str(a.value + b.value);
+  }
+
+  // Scalar + Scalar
+  if (isNumVal(a) && isNumVal(b)) {
+    return execBinaryScalar(op, a, b, loc);
+  }
+
+  // Vector +/- Vector
+  if ((op === OpCode.ADD || op === OpCode.SUB) && a.kind === "Vector" && b.kind === "Vector") {
+    if (a.data.length !== b.data.length) {
+      throw new RuntimeError(`Vector dimension mismatch: ${a.data.length} vs ${b.data.length}.`, loc);
+    }
+    return {
+      kind: "Vector",
+      data: a.data.map((x, i) => execBinaryScalar(op, x as NumericValue, b.data[i] as NumericValue, loc)),
+    };
+  }
+
+  // Matrix +/- Matrix
+  if ((op === OpCode.ADD || op === OpCode.SUB) && a.kind === "Matrix" && b.kind === "Matrix") {
+    if (a.rows !== b.rows || a.cols !== b.cols) {
+      throw new RuntimeError(
+        `Matrix dimension mismatch: (${a.rows}x${a.cols}) vs (${b.rows}x${b.cols}).`,
+        loc
+      );
+    }
+    return {
+      kind: "Matrix",
+      rows: a.rows,
+      cols: a.cols,
+      data: a.data.map((x, i) => execBinaryScalar(op, x as NumericValue, b.data[i] as NumericValue, loc)),
+    };
+  }
+
+  // Multiplication variants
+  if (op === OpCode.MUL) {
+    if (isNumVal(a) && b.kind === "Vector") {
+      return { kind: "Vector", data: b.data.map((x) => execBinaryScalar(OpCode.MUL, a, x as NumericValue, loc)) };
+    }
+    if (a.kind === "Vector" && isNumVal(b)) {
+      return { kind: "Vector", data: a.data.map((x) => execBinaryScalar(OpCode.MUL, x as NumericValue, b, loc)) };
+    }
+    if (isNumVal(a) && b.kind === "Matrix") {
+      return {
+        kind: "Matrix",
+        rows: b.rows,
+        cols: b.cols,
+        data: b.data.map((x) => execBinaryScalar(OpCode.MUL, a, x as NumericValue, loc)),
+      };
+    }
+    if (a.kind === "Matrix" && isNumVal(b)) {
+      return {
+        kind: "Matrix",
+        rows: a.rows,
+        cols: a.cols,
+        data: a.data.map((x) => execBinaryScalar(OpCode.MUL, x as NumericValue, b, loc)),
+      };
+    }
+    if (a.kind === "Vector" && b.kind === "Vector") {
+      return dotProduct(a, b, loc);
+    }
+    if (a.kind === "Matrix" && b.kind === "Vector") {
+      if (a.cols !== b.data.length) {
+        throw new RuntimeError(`Matrix * Vector dimension mismatch: (${a.rows}x${a.cols}) * (${b.data.length}).`, loc);
+      }
+      const data: QValue[] = new Array(a.rows);
+      for (let r = 0; r < a.rows; r++) {
+        let acc = execBinaryScalar(OpCode.MUL, a.data[r * a.cols] as NumericValue, b.data[0] as NumericValue, loc);
+        for (let c = 1; c < a.cols; c++) {
+          const prod = execBinaryScalar(OpCode.MUL, a.data[r * a.cols + c] as NumericValue, b.data[c] as NumericValue, loc);
+          acc = execBinaryScalar(OpCode.ADD, acc, prod, loc);
+        }
+        data[r] = acc;
+      }
+      return { kind: "Vector", data };
+    }
+    if (a.kind === "Vector" && b.kind === "Matrix") {
+      if (a.data.length !== b.rows) {
+        throw new RuntimeError(`Vector * Matrix dimension mismatch: (${a.data.length}) * (${b.rows}x${b.cols}).`, loc);
+      }
+      const data: QValue[] = new Array(b.cols);
+      for (let c = 0; c < b.cols; c++) {
+        let acc = execBinaryScalar(OpCode.MUL, a.data[0] as NumericValue, b.data[c] as NumericValue, loc);
+        for (let r = 1; r < b.rows; r++) {
+          const prod = execBinaryScalar(OpCode.MUL, a.data[r] as NumericValue, b.data[r * b.cols + c] as NumericValue, loc);
+          acc = execBinaryScalar(OpCode.ADD, acc, prod, loc);
+        }
+        data[c] = acc;
+      }
+      return { kind: "Vector", data };
+    }
+    if (a.kind === "Matrix" && b.kind === "Matrix") {
+      return matMul(a, b, loc);
+    }
+  }
+
+  // Division by scalar
+  if (op === OpCode.DIV && isNumVal(b)) {
+    if (a.kind === "Vector") {
+      return { kind: "Vector", data: a.data.map((x) => execBinaryScalar(OpCode.DIV, x as NumericValue, b, loc)) };
+    }
+    if (a.kind === "Matrix") {
+      return {
+        kind: "Matrix",
+        rows: a.rows,
+        cols: a.cols,
+        data: a.data.map((x) => execBinaryScalar(OpCode.DIV, x as NumericValue, b, loc)),
+      };
+    }
+  }
+
+  // Matrix ** Int
+  if (op === OpCode.POW && a.kind === "Matrix") {
+    return matPower(a, asIndex(b, loc), loc);
+  }
+
+  // Vector cross Vector
+  if (op === OpCode.CROSS && a.kind === "Vector" && b.kind === "Vector") {
+    return crossProduct(a, b, loc);
+  }
+
+  // Set algebra
+  if (a.kind === "Set" && b.kind === "Set") {
+    if (op === OpCode.UNION) {
+      const elements = new Map(a.elements);
+      for (const [k, v] of b.elements) elements.set(k, v);
+      return { kind: "Set", elements };
+    }
+    if (op === OpCode.INTER) {
+      const elements = new Map<string, QValue>();
+      for (const [k, v] of a.elements) {
+        if (b.elements.has(k)) elements.set(k, v);
+      }
+      return { kind: "Set", elements };
+    }
+    if (op === OpCode.SET_DIFF) {
+      const elements = new Map<string, QValue>();
+      for (const [k, v] of a.elements) {
+        if (!b.elements.has(k)) elements.set(k, v);
+      }
+      return { kind: "Set", elements };
+    }
+  }
+
+  throw new RuntimeError(`Operator '${OpCode[op]}' not supported for '${a.kind}' and '${b.kind}'.`, loc);
+}
+
+function approxScalarEqual(a: NumericValue, b: NumericValue): boolean {
+  const ca = asComplex(a);
+  const cb = asComplex(b);
+  return Math.hypot(ca.re - cb.re, ca.im - cb.im) <= APPROX_EPSILON;
+}
+
+export function execCompare(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): boolean {
+  if (op === OpCode.APPROX_EQ) {
+    if (isNumVal(a) && isNumVal(b)) return approxScalarEqual(a, b);
+    if (a.kind === "Vector" && b.kind === "Vector") {
+      return (
+        a.data.length === b.data.length &&
+        a.data.every((x, i) => approxScalarEqual(x as NumericValue, b.data[i] as NumericValue))
+      );
+    }
+    if (a.kind === "Matrix" && b.kind === "Matrix") {
+      return (
+        a.rows === b.rows &&
+        a.cols === b.cols &&
+        a.data.every((x, i) => approxScalarEqual(x as NumericValue, b.data[i] as NumericValue))
+      );
+    }
+    throw new RuntimeError(`Cannot apply '~=' to '${a.kind}' and '${b.kind}'.`, loc);
+  }
+
+  if (op === OpCode.EQ) return valuesEqual(a, b);
+  if (op === OpCode.NEQ) return !valuesEqual(a, b);
+
+  if (op === OpCode.IN) {
+    switch (b.kind) {
+      case "List":
+      case "Deque":
+      case "Heap":
+        return b.elements.some((el) => valuesEqual(el, a));
+      case "Set":
+        return b.elements.has(valueKey(a));
+      case "Map":
+        return b.entries.has(valueKey(a));
+      case "String":
+        return a.kind === "String" && b.value.includes(a.value);
+      default:
+        throw new RuntimeError(`Operator 'in' not supported for '${b.kind}'.`, loc);
+    }
+  }
+
+  const cmp = compareOrdered(a, b, loc);
+  switch (op) {
+    case OpCode.LT: return cmp < 0;
+    case OpCode.LE: return cmp <= 0;
+    case OpCode.GT: return cmp > 0;
+    case OpCode.GE: return cmp >= 0;
+    default:
+      throw new RuntimeError(`Unhandled comparison '${OpCode[op]}'.`, loc);
+  }
+}

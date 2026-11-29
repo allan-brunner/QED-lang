@@ -2,6 +2,7 @@ import { Expr, Stmt, TypeNode } from "../core/ast.js";
 import { Token, TokenType } from "../core/token.js";
 import { Chunk, NO_LOC, NumericTag, OpCode, SourceLoc } from "../vm/bytecode.js";
 import { FunctionProto, UpvalueDesc, V } from "../vm/value.js";
+import { Type } from "../core/types.js";
 
 function locOf(token?: Token): SourceLoc {
   return token ? { line: token.line, column: token.column } : NO_LOC;
@@ -15,6 +16,11 @@ function numericTagOf(typeNode?: TypeNode): NumericTag | undefined {
     case TokenType.TYPE_FLOAT: return NumericTag.Float;
     case TokenType.TYPE_DOUBLE: return NumericTag.Double;
     case TokenType.TYPE_COMPLEX: return NumericTag.Complex;
+    case TokenType.TYPE_VECTOR:
+    case TokenType.TYPE_MATRIX: {
+      const params = typeNode.typeParams ?? [];
+      return params.length === 0 ? NumericTag.Double : numericTagOf(params[0]);
+    }
     default: return undefined;
   }
 }
@@ -42,6 +48,7 @@ export class Compiler {
   private readonly loopStack: LoopCompileCtx[] = [];
   private readonly root: Compiler;
 
+  private exprTypes?: ReadonlyMap<Expr, Type>;
   private scopeDepth: number;
   private nextLocalSlot = 0;
   private operandDepth = 0;
@@ -54,7 +61,8 @@ export class Compiler {
     this.scopeDepth = enclosing ? 1 : 0;
   }
 
-  public compileProgram(stmts: readonly Stmt[], returnLastExpr = false): FunctionProto {
+  public compileProgram(stmts: readonly Stmt[], returnLastExpr = false, exprTypes?: ReadonlyMap<Expr, Type>): FunctionProto {
+    this.exprTypes = exprTypes;
     for (const stmt of stmts) {
       if (stmt.kind === "VarDecl") {
         const tag = numericTagOf(stmt.typeAnnotation);
@@ -333,6 +341,52 @@ export class Compiler {
         this.chunk.emitOp(OpCode.NONE, locOf(expr.token));
         return;
 
+      case "ListLit": {
+        for (const el of expr.elements) this.compileExpr(el);
+        this.chunk.emitOpU16(OpCode.BUILD_LIST, expr.elements.length, locOf(expr.token));
+        return;
+      }
+
+      case "ListDynamicLit": {
+        const loc = locOf(expr.token);
+        this.compileExpr(expr.start);
+        this.compileExpr(expr.end);
+        if (expr.step) this.compileExpr(expr.step);
+        const flags = (expr.inclusive ? 1 : 0) | (expr.step ? 2 : 0);
+        this.chunk.emitOpU8(OpCode.BUILD_RANGE, flags, loc);
+        return;
+      }
+
+      case "SetLit": {
+        for (const el of expr.elements) this.compileExpr(el);
+        this.chunk.emitOpU16(OpCode.BUILD_SET, expr.elements.length, locOf(expr.token));
+        return;
+      }
+
+      case "MapLit": {
+        for (const entry of expr.entries) {
+          this.compileExpr(entry.key);
+          this.compileExpr(entry.value);
+        }
+        this.chunk.emitOpU16(OpCode.BUILD_MAP, expr.entries.length, locOf(expr.token));
+        return;
+      }
+
+      case "VectorLit": {
+        for (const el of expr.elements) this.compileExpr(el);
+        this.chunk.emitOpU16(OpCode.BUILD_VEC, expr.elements.length, locOf(expr.token));
+        return;
+      }
+
+      case "MatrixLit": {
+        const loc = locOf(expr.token);
+        for (const cell of expr.cells) this.compileExpr(cell);
+        this.chunk.emitOp(OpCode.BUILD_MAT, loc);
+        this.chunk.emitU16(expr.nbRows, loc);
+        this.chunk.emitU16(expr.nbCols, loc);
+        return;
+      }
+
       case "Grouping":
         this.compileExpr(expr.expr);
         return;
@@ -355,7 +409,34 @@ export class Compiler {
         return;
       }
 
+      case "Index": {
+        this.compileExpr(expr.object);
+        for (const idx of expr.indexes) this.compileExpr(idx);
+        this.chunk.emitOpU8(OpCode.INDEX_GET, expr.indexes.length, locOf(expr.token));
+        return;
+      }
+
+      case "Slicing": {
+        const loc = locOf(expr.token);
+        this.compileExpr(expr.object);
+        if (expr.start) this.compileExpr(expr.start);
+        if (expr.end) this.compileExpr(expr.end);
+        const flags = (expr.start ? 1 : 0) | (expr.end ? 2 : 0);
+        this.chunk.emitOpU8(OpCode.SLICE, flags, loc);
+        return;
+      }
+
       case "Assign": {
+        if (expr.target.kind === "Index") {
+          const loc = locOf(expr.token);
+          this.compileExpr(expr.target.object);
+          for (const idx of expr.target.indexes) {
+            this.compileExpr(idx);
+          }
+          this.compileExpr(expr.value);
+          this.chunk.emitOpU8(OpCode.INDEX_SET, expr.target.indexes.length, loc);
+          return;
+        }
         if (expr.target.kind !== "Identifier") {
           throw new Error(`Assignment target '${expr.target.kind}' not implemented yet.`);
         }
@@ -436,6 +517,17 @@ export class Compiler {
 
       case "Block": {
         const loc = locOf(expr.token);
+        if (expr.statements.length === 0 && !expr.returnExpr) {
+          const resolved = this.root.exprTypes?.get(expr);
+          if (resolved?.kind === "Map") {
+            this.chunk.emitOpU16(OpCode.BUILD_MAP, 0, loc);
+            return;
+          }
+          if (resolved?.kind === "Set") {
+            this.chunk.emitOpU16(OpCode.BUILD_SET, 0, loc);
+            return;
+          }
+        }
         this.beginScope();
         try {
           const hoisted = new Map<
@@ -604,6 +696,73 @@ export class Compiler {
         return;
       }
 
+      case "For": {
+        const loc = locOf(expr.token);
+        const baseDepth = this.operandDepth;
+
+        this.beginScope();
+        try {
+          const iterSlot = this.allocTempSlot();
+          this.compileExpr(expr.expr);
+          this.chunk.emitOp(OpCode.ITER_INIT, loc);
+          this.chunk.emitOpU16(OpCode.SET_LOCAL, iterSlot, loc);
+          this.chunk.emitOp(OpCode.POP, loc);
+          this.operandDepth = baseDepth;
+
+          const varSlot =
+            expr.identifier.type !== TokenType.UNDERLINE
+              ? this.declareLocal(expr.identifier.lexeme)
+              : undefined;
+
+          const loopStart = this.chunk.code.length;
+          const loopCtx: LoopCompileCtx = {
+            startOffset: loopStart,
+            operandDepth: baseDepth,
+            bareBreakJumps: [],
+            valueBreakJumps: [],
+          };
+
+          this.chunk.emitOpU16(OpCode.GET_LOCAL, iterSlot, loc);
+          const exitJump = this.chunk.emitJump(OpCode.ITER_NEXT, loc);
+          if (varSlot !== undefined) {
+            this.chunk.emitOpU16(OpCode.SET_LOCAL, varSlot, loc);
+          }
+          this.chunk.emitOp(OpCode.POP, loc);
+          this.operandDepth = baseDepth;
+
+          this.loopStack.push(loopCtx);
+          try {
+            this.compileExpr(expr.block);
+            this.chunk.emitOp(OpCode.POP, loc);
+            this.operandDepth = baseDepth;
+            this.chunk.emitLoop(loopStart, loc);
+          } finally {
+            this.loopStack.pop();
+          }
+
+          if (loopCtx.resultSlot !== undefined) {
+            this.chunk.patchJump(exitJump);
+            this.chunk.emitOp(OpCode.NONE, loc);
+            const afterLoop = this.chunk.emitJump(OpCode.JUMP, loc);
+
+            for (const j of loopCtx.valueBreakJumps) {
+              this.chunk.patchJump(j);
+            }
+            this.chunk.emitOpU16(OpCode.GET_LOCAL, loopCtx.resultSlot, loc);
+            this.chunk.patchJump(afterLoop);
+          } else {
+            this.chunk.patchJump(exitJump);
+            for (const j of loopCtx.bareBreakJumps) {
+              this.chunk.patchJump(j);
+            }
+            this.chunk.emitOp(OpCode.VOID, loc);
+          }
+        } finally {
+          this.endScope();
+        }
+        return;
+      }
+
       case "MemberAccess": {
         this.compileExpr(expr.object);
         const nameIdx = this.chunk.addConstant(V.str(expr.name.lexeme));
@@ -647,6 +806,11 @@ export class Compiler {
       case TokenType.LESS_EQUAL: this.chunk.emitOp(OpCode.LE, loc); return;
       case TokenType.GREATER: this.chunk.emitOp(OpCode.GT, loc); return;
       case TokenType.GREATER_EQUAL: this.chunk.emitOp(OpCode.GE, loc); return;
+      case TokenType.CROSS: this.chunk.emitOp(OpCode.CROSS, loc); return;
+      case TokenType.IN: this.chunk.emitOp(OpCode.IN, loc); return;
+      case TokenType.UNION: this.chunk.emitOp(OpCode.UNION, loc); return;
+      case TokenType.INTER: this.chunk.emitOp(OpCode.INTER, loc); return;
+      case TokenType.BACKSLASH: this.chunk.emitOp(OpCode.SET_DIFF, loc); return;
       default:
         throw new Error(`Operator '${op.lexeme}' is not implemented yet.`);
     }

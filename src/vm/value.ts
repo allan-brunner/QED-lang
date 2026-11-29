@@ -45,6 +45,7 @@ export type QValue =
   | { readonly kind: "Map"; readonly entries: Map<string, { key: QValue; value: QValue }> }
   | { readonly kind: "Deque"; readonly elements: QValue[] }
   | { readonly kind: "Heap"; readonly elements: QValue[] }
+  | { readonly kind: "Iterator"; readonly items: readonly QValue[]; index: number }
   | { readonly kind: "Function"; readonly proto: FunctionProto; readonly upvalues: Upvalue[] }
   | { readonly kind: "NativeFunc"; readonly name: string; readonly fn: NativeFn }
   | { readonly kind: "BoundMethod"; readonly receiver: QValue; readonly method: QValue }

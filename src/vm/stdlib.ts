@@ -1,0 +1,436 @@
+import { SourceLoc } from "./bytecode.js";
+import {
+  NumericValue,
+  RuntimeError,
+  asBigInt,
+  asIndex,
+  asNumber,
+  dotProduct,
+  execBinaryScalar,
+  heapPop,
+  heapPush,
+  heapToSortedList,
+  isNumVal,
+  matDeterminant,
+  matInverse,
+  matTrace,
+  matTranspose,
+  toIterableItems,
+  valueKey,
+  valueToString,
+  valuesEqual,
+} from "./ops.js";
+import { OpCode } from "./bytecode.js";
+import { QValue, V } from "./value.js";
+
+const native = (name: string, fn: (args: readonly QValue[]) => QValue): QValue => ({
+  kind: "NativeFunc",
+  name,
+  fn,
+});
+
+function numArg(v: QValue | undefined, loc: SourceLoc): number {
+  if (!v || !isNumVal(v)) throw new RuntimeError("Expected numeric argument.", loc);
+  return asNumber(v);
+}
+
+function intArg(v: QValue | undefined, loc: SourceLoc): number {
+  if (!v) throw new RuntimeError("Missing integer argument.", loc);
+  return asIndex(v, loc);
+}
+
+function strArg(v: QValue | undefined, loc: SourceLoc): string {
+  if (!v || v.kind !== "String") throw new RuntimeError("Expected String argument.", loc);
+  return v.value;
+}
+
+function gcdInt(a: number, b: number): number {
+  let x = Math.abs(Math.trunc(a));
+  let y = Math.abs(Math.trunc(b));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+export function registerCollectionConstructors(globals: Map<string, QValue>): void {
+  globals.set(
+    "List",
+    native("List", (args) => ({
+      kind: "List",
+      elements: args.length === 1 ? toIterableItems(args[0], { line: 1, column: 1 }) : [],
+    }))
+  );
+
+  globals.set(
+    "Set",
+    native("Set", (args) => {
+      const elements = new Map<string, QValue>();
+      if (args.length === 1) {
+        for (const item of toIterableItems(args[0], { line: 1, column: 1 })) {
+          elements.set(valueKey(item), item);
+        }
+      }
+      return { kind: "Set", elements };
+    })
+  );
+
+  globals.set(
+    "Map",
+    native("Map", (args) => {
+      const entries = new Map<string, { key: QValue; value: QValue }>();
+      if (args.length === 1 && args[0].kind === "Map") {
+        for (const [k, v] of args[0].entries) {
+          entries.set(k, { key: v.key, value: v.value });
+        }
+      }
+      return { kind: "Map", entries };
+    })
+  );
+
+  globals.set(
+    "Deque",
+    native("Deque", (args) => ({
+      kind: "Deque",
+      elements: args.length === 1 ? toIterableItems(args[0], { line: 1, column: 1 }) : [],
+    }))
+  );
+
+  globals.set(
+    "Heap",
+    native("Heap", (args) => {
+      const elements: QValue[] = [];
+      if (args.length === 1) {
+        for (const item of toIterableItems(args[0], { line: 1, column: 1 })) {
+          heapPush(elements, item, { line: 1, column: 1 });
+        }
+      }
+      return { kind: "Heap", elements };
+    })
+  );
+}
+
+export function loadBuiltinModule(
+  name: string,
+  globals: Map<string, QValue>,
+  stdout: (text: string) => void,
+  loc: SourceLoc
+): void {
+  switch (name) {
+    case "io":
+      globals.set("print", native("print", (args) => { stdout(valueToString(args[0] ?? V.str(""))); return V.void; }));
+      globals.set("println", native("println", (args) => { stdout(valueToString(args[0] ?? V.str(""))); return V.void; }));
+      globals.set("input", native("input", () => V.str("")));
+      return;
+
+    case "math": {
+      const pi = V.double(Math.PI);
+      const tau = V.double(Math.PI * 2);
+      globals.set("π", pi);
+      globals.set("pi", pi);
+      globals.set("e", V.double(Math.E));
+      globals.set("τ", tau);
+      globals.set("tau", tau);
+
+      const u1 = (fnName: string, f: (x: number) => number) =>
+        native(fnName, (args) => V.double(f(numArg(args[0], loc))));
+
+      globals.set("sin", u1("sin", Math.sin));
+      globals.set("cos", u1("cos", Math.cos));
+      globals.set("tan", u1("tan", Math.tan));
+      globals.set("asin", u1("asin", Math.asin));
+      globals.set("acos", u1("acos", Math.acos));
+      globals.set("atan", u1("atan", Math.atan));
+      globals.set("exp", u1("exp", Math.exp));
+      globals.set("ln", u1("ln", Math.log));
+      globals.set("log10", u1("log10", Math.log10));
+
+      globals.set("atan2", native("atan2", (args) => V.double(Math.atan2(numArg(args[0], loc), numArg(args[1], loc)))));
+      globals.set("min", native("min", (args) => V.double(Math.min(numArg(args[0], loc), numArg(args[1], loc)))));
+      globals.set("max", native("max", (args) => V.double(Math.max(numArg(args[0], loc), numArg(args[1], loc)))));
+
+      globals.set("floor", native("floor", (args) => V.int(Math.floor(numArg(args[0], loc)))));
+      globals.set("ceil", native("ceil", (args) => V.int(Math.ceil(numArg(args[0], loc)))));
+      globals.set("round", native("round", (args) => V.int(Math.round(numArg(args[0], loc)))));
+      globals.set("gcd", native("gcd", (args) => V.int(gcdInt(intArg(args[0], loc), intArg(args[1], loc)))));
+      globals.set(
+        "lcm",
+        native("lcm", (args) => {
+          const a = Math.abs(intArg(args[0], loc));
+          const b = Math.abs(intArg(args[1], loc));
+          if (a === 0 || b === 0) return V.int(0);
+          return V.int((a / gcdInt(a, b)) * b);
+        })
+      );
+      return;
+    }
+
+    case "linalg":
+      globals.set(
+        "identity",
+        native("identity", (args) => {
+          const n = intArg(args[0], loc);
+          if (n <= 0) throw new RuntimeError(`Matrix size must be positive, got ${n}.`, loc);
+          const data: QValue[] = new Array(n * n);
+          for (let r = 0; r < n; r++) {
+            for (let c = 0; c < n; c++) data[r * n + c] = V.double(r === c ? 1 : 0);
+          }
+          return { kind: "Matrix", rows: n, cols: n, data };
+        })
+      );
+      globals.set(
+        "zeros",
+        native("zeros", (args) => {
+          const rows = intArg(args[0], loc);
+          const cols = intArg(args[1], loc);
+          if (rows <= 0 || cols <= 0) throw new RuntimeError("Matrix dimensions must be positive.", loc);
+          return { kind: "Matrix", rows, cols, data: Array.from({ length: rows * cols }, () => V.double(0)) };
+        })
+      );
+      globals.set(
+        "ones",
+        native("ones", (args) => {
+          const rows = intArg(args[0], loc);
+          const cols = intArg(args[1], loc);
+          if (rows <= 0 || cols <= 0) throw new RuntimeError("Matrix dimensions must be positive.", loc);
+          return { kind: "Matrix", rows, cols, data: Array.from({ length: rows * cols }, () => V.double(1)) };
+        })
+      );
+      globals.set(
+        "zeroVec",
+        native("zeroVec", (args) => {
+          const n = intArg(args[0], loc);
+          if (n < 0) throw new RuntimeError(`Vector size cannot be negative, got ${n}.`, loc);
+          return { kind: "Vector", data: Array.from({ length: n }, () => V.double(0)) };
+        })
+      );
+      return;
+
+    default:
+      throw new RuntimeError(`Unknown built-in module '${name}'.`, loc);
+  }
+}
+
+export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc): QValue {
+  // Optional<T> operations work on both None and any unwrapped T
+  switch (prop) {
+    case "isNone":
+      return V.bool(obj.kind === "None");
+    case "isSome":
+      return V.bool(obj.kind !== "None");
+    case "unwrap":
+      return native("unwrap", () => {
+        if (obj.kind === "None") {
+          throw new RuntimeError("Called 'unwrap()' on 'None'.", loc);
+        }
+        return obj;
+      });
+    case "unwrapOr":
+      return native("unwrapOr", (args) => (obj.kind === "None" ? (args[0] ?? V.none) : obj));
+    case "toString":
+      return V.str(valueToString(obj));
+  }
+
+  // Numerics
+  if (isNumVal(obj)) {
+    if (obj.kind === "Complex") {
+      switch (prop) {
+        case "re": return V.double(obj.re);
+        case "im": return V.double(obj.im);
+        case "abs": return V.double(Math.hypot(obj.re, obj.im));
+        case "arg": return V.double(Math.atan2(obj.im, obj.re));
+        case "conj": return V.complex(obj.re, -obj.im);
+        case "sqrt": {
+          const r = Math.hypot(obj.re, obj.im);
+          const re = Math.sqrt((r + obj.re) / 2);
+          const im = Math.sign(obj.im || 1) * Math.sqrt((r - obj.re) / 2);
+          return V.complex(re, obj.im === 0 && obj.re >= 0 ? 0 : im);
+        }
+        case "toComplex": return obj;
+      }
+    } else {
+      const n = asNumber(obj);
+      switch (prop) {
+        case "sqrt":
+          if (n < 0) throw new RuntimeError("Cannot take real square root of negative number.", loc);
+          return V.double(Math.sqrt(n));
+        case "abs":
+          if (obj.kind === "BigInt") return V.bigint(obj.value < 0n ? -obj.value : obj.value);
+          if (obj.kind === "Int") return V.int(Math.abs(obj.value));
+          if (obj.kind === "Float") return V.float(Math.abs(obj.value));
+          return V.double(Math.abs(obj.value));
+        case "toInt": return V.int(n);
+        case "toBigInt": return V.bigint(asBigInt(obj));
+        case "toFloat": return V.float(n);
+        case "toDouble": return V.double(n);
+        case "toComplex": return V.complex(n, 0);
+      }
+    }
+  }
+
+  // String
+  if (obj.kind === "String") {
+    switch (prop) {
+      case "length": return V.int(obj.value.length);
+      case "isEmpty": return V.bool(obj.value.length === 0);
+      case "upper": return V.str(obj.value.toUpperCase());
+      case "lower": return V.str(obj.value.toLowerCase());
+      case "trim": return V.str(obj.value.trim());
+      case "contains": return native("contains", (args) => V.bool(obj.value.includes(strArg(args[0], loc))));
+      case "startsWith": return native("startsWith", (args) => V.bool(obj.value.startsWith(strArg(args[0], loc))));
+      case "endsWith": return native("endsWith", (args) => V.bool(obj.value.endsWith(strArg(args[0], loc))));
+      case "split":
+        return native("split", (args) => ({
+          kind: "List",
+          elements: obj.value.split(strArg(args[0], loc)).map((s) => V.str(s)),
+        }));
+    }
+  }
+
+  // Vector<T>
+  if (obj.kind === "Vector") {
+    switch (prop) {
+      case "length":
+        return V.int(obj.data.length);
+      case "norm": {
+        let sumSq = 0;
+        for (const el of obj.data) {
+          if (el.kind === "Complex") sumSq += el.re * el.re + el.im * el.im;
+          else {
+            const n = asNumber(el as NumericValue);
+            sumSq += n * n;
+          }
+        }
+        return V.double(Math.sqrt(sumSq));
+      }
+      case "sum": {
+        if (obj.data.length === 0) return V.double(0);
+        let acc = obj.data[0] as NumericValue;
+        for (let i = 1; i < obj.data.length; i++) {
+          acc = execBinaryScalar(OpCode.ADD, acc, obj.data[i] as NumericValue, loc);
+        }
+        return acc;
+      }
+      case "unit": {
+        const normVal = getBuiltinProp(obj, "norm", loc);
+        const norm = (normVal as Extract<QValue, { kind: "Double" }>).value;
+        if (norm === 0) throw new RuntimeError("Cannot normalize a zero vector.", loc);
+        return {
+          kind: "Vector",
+          data: obj.data.map((el) =>
+            el.kind === "Complex"
+              ? V.complex(el.re / norm, el.im / norm)
+              : V.double(asNumber(el as NumericValue) / norm)
+          ),
+        };
+      }
+      case "dot":
+        return native("dot", (args) => {
+          const other = args[0];
+          if (!other || other.kind !== "Vector") {
+            throw new RuntimeError("Vector.dot expects a Vector argument.", loc);
+          }
+          const res = dotProduct(obj, other, loc);
+          return res.kind === "Complex" ? res : V.double(asNumber(res));
+        });
+    }
+  }
+
+  // Matrix<T>
+  if (obj.kind === "Matrix") {
+    switch (prop) {
+      case "rows": return V.int(obj.rows);
+      case "cols": return V.int(obj.cols);
+      case "T":
+      case "transpose": return matTranspose(obj);
+      case "trace": return matTrace(obj, loc);
+      case "det": return matDeterminant(obj, loc);
+      case "inv": return matInverse(obj, loc);
+    }
+  }
+
+  // List<T>
+  if (obj.kind === "List") {
+    switch (prop) {
+      case "length": return V.int(obj.elements.length);
+      case "isEmpty": return V.bool(obj.elements.length === 0);
+      case "first": return obj.elements.length > 0 ? obj.elements[0] : V.none;
+      case "last": return obj.elements.length > 0 ? obj.elements[obj.elements.length - 1] : V.none;
+      case "push": return native("push", (args) => { obj.elements.push(args[0]); return V.void; });
+      case "pop": return native("pop", () => obj.elements.pop() ?? V.none);
+      case "contains": return native("contains", (args) => V.bool(obj.elements.some((e) => valuesEqual(e, args[0]))));
+      case "reverse": return native("reverse", () => ({ kind: "List", elements: [...obj.elements].reverse() }));
+    }
+  }
+
+  // Set<T>
+  if (obj.kind === "Set") {
+    switch (prop) {
+      case "length": return V.int(obj.elements.size);
+      case "isEmpty": return V.bool(obj.elements.size === 0);
+      case "add": return native("add", (args) => { obj.elements.set(valueKey(args[0]), args[0]); return V.void; });
+      case "remove": return native("remove", (args) => V.bool(obj.elements.delete(valueKey(args[0]))));
+      case "contains": return native("contains", (args) => V.bool(obj.elements.has(valueKey(args[0]))));
+    }
+  }
+
+  // Deque<T>
+  if (obj.kind === "Deque") {
+    switch (prop) {
+      case "length": return V.int(obj.elements.length);
+      case "isEmpty": return V.bool(obj.elements.length === 0);
+      case "front": return obj.elements.length > 0 ? obj.elements[0] : V.none;
+      case "back": return obj.elements.length > 0 ? obj.elements[obj.elements.length - 1] : V.none;
+      case "pushFront": return native("pushFront", (args) => { obj.elements.unshift(args[0]); return V.void; });
+      case "pushBack": return native("pushBack", (args) => { obj.elements.push(args[0]); return V.void; });
+      case "popFront": return native("popFront", () => obj.elements.shift() ?? V.none);
+      case "popBack": return native("popBack", () => obj.elements.pop() ?? V.none);
+      case "contains": return native("contains", (args) => V.bool(obj.elements.some((e) => valuesEqual(e, args[0]))));
+    }
+  }
+
+  // Heap<T>
+  if (obj.kind === "Heap") {
+    switch (prop) {
+      case "length": return V.int(obj.elements.length);
+      case "isEmpty": return V.bool(obj.elements.length === 0);
+      case "peek": return obj.elements.length > 0 ? obj.elements[0] : V.none;
+      case "push": return native("push", (args) => { heapPush(obj.elements, args[0], loc); return V.void; });
+      case "pop": return native("pop", () => heapPop(obj.elements, loc));
+      case "toList": return native("toList", () => ({ kind: "List", elements: heapToSortedList(obj.elements, loc) }));
+    }
+  }
+
+  // Map<K, V>
+  if (obj.kind === "Map") {
+    switch (prop) {
+      case "length": return V.int(obj.entries.size);
+      case "isEmpty": return V.bool(obj.entries.size === 0);
+      case "keys": return { kind: "List", elements: [...obj.entries.values()].map((e) => e.key) };
+      case "values": return { kind: "List", elements: [...obj.entries.values()].map((e) => e.value) };
+      case "get":
+        return native("get", (args) => {
+          const entry = obj.entries.get(valueKey(args[0]));
+          return entry ? entry.value : V.none;
+        });
+      case "remove":
+        return native("remove", (args) => {
+          const k = valueKey(args[0]);
+          const entry = obj.entries.get(k);
+          obj.entries.delete(k);
+          return entry ? entry.value : V.none;
+        });
+      case "set":
+        return native("set", (args) => {
+          obj.entries.set(valueKey(args[0]), { key: args[0], value: args[1] });
+          return V.void;
+        });
+      case "has":
+        return native("has", (args) => V.bool(obj.entries.has(valueKey(args[0]))));
+    }
+  }
+
+  throw new RuntimeError(`Property '${prop}' does not exist on '${obj.kind}'.`, loc);
+}

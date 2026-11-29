@@ -7,7 +7,7 @@ import { RuntimeError, VM } from "../../src/vm/vm.js";
 function runQED(code: string) {
   const analysis = analyze(code);
   expect(analysis.diagnostics).toEqual([]);
-  const proto = new Compiler().compileProgram(analysis.ast);
+  const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes);
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
   vm.run(proto);
@@ -314,5 +314,160 @@ describe("VM & Compiler - Functions, Recursion, Closures", () => {
     const vm = new VM({ maxCallDepth: 64 });
 
     expect(() => vm.run(proto)).toThrow(/Stack overflow/);
+  });
+});
+
+describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
+  it("executes Vector & Matrix algebra, cross product, transpose, det, inv, and powers", () => {
+    const { vm } = runQED(`
+      import "linalg";
+
+      let u = <1, 2, 3>;
+      let v = <4, 5, 6>;
+      let dot = u * v;                       // 32
+      let cp = <1, 0, 0> cross <0, 1, 0>;    // <0, 0, 1>
+      let norm = <3, 4>.norm;                // 5.0
+      let unit = <3, 4>.unit;                // <0.6, 0.8>
+
+      let m = <1, 2; 3, 4>;
+      let det = m.det;                       // -2
+      let tr = m.trace;                      // 5
+      let mt = m.T;                          // <1, 3; 2, 4>
+      let m2 = m ** 2;                       // <7, 10; 15, 22>
+      let checkInv = (m * m.inv) ~= identity(2);
+      let mv = m * <1, 2>;                   // <5, 11>
+      m[0, 1] = 10;
+      let cell = m[0, 1];
+    `);
+
+    expect(vm.getGlobal("dot")).toEqual({ kind: "Int", value: 32 });
+    expect(vm.getGlobal("cp")).toEqual({
+      kind: "Vector",
+      data: [{ kind: "Int", value: 0 }, { kind: "Int", value: 0 }, { kind: "Int", value: 1 }],
+    });
+    expect(vm.getGlobal("norm")).toEqual({ kind: "Double", value: 5 });
+    expect(vm.getGlobal("unit")).toEqual({
+      kind: "Vector",
+      data: [{ kind: "Double", value: 0.6 }, { kind: "Double", value: 0.8 }],
+    });
+    expect(vm.getGlobal("det")).toEqual({ kind: "Int", value: -2 });
+    expect(vm.getGlobal("tr")).toEqual({ kind: "Int", value: 5 });
+    expect(vm.getGlobal("mt")).toEqual({
+      kind: "Matrix",
+      rows: 2,
+      cols: 2,
+      data: [
+        { kind: "Int", value: 1 }, { kind: "Int", value: 3 },
+        { kind: "Int", value: 2 }, { kind: "Int", value: 4 },
+      ],
+    });
+    expect(vm.getGlobal("m2")).toEqual({
+      kind: "Matrix",
+      rows: 2,
+      cols: 2,
+      data: [
+        { kind: "Int", value: 7 }, { kind: "Int", value: 10 },
+        { kind: "Int", value: 15 }, { kind: "Int", value: 22 },
+      ],
+    });
+    expect(vm.getGlobal("checkInv")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("mv")).toEqual({
+      kind: "Vector",
+      data: [{ kind: "Int", value: 5 }, { kind: "Int", value: 11 }],
+    });
+    expect(vm.getGlobal("cell")).toEqual({ kind: "Int", value: 10 });
+  });
+
+  it("executes Lists, ranges, Sets, Maps, Deques, Heaps, indexing, slicing, and Optionals", () => {
+    const { vm } = runQED(`
+      let r1 = [1 to 5];
+      let r2 = [0 until 10 by 2];
+      let sliced = r1[1:4];
+      r1.push(6);
+      let popped = r1.pop().unwrap();
+
+      let s1: Set<Int> = {};
+      s1.add(1);
+      s1.add(2);
+      let s2 = (s1 union {2, 3}) \\ {1};
+      let has3 = 3 in s2;
+
+      let m: Map<String, Int> = {};
+      m["a"] = 10;
+      m.set("b", 20);
+      let missing = m.get("z").unwrapOr(-1);
+      let gotA = m["a"];
+
+      let d = Deque([2, 3]);
+      d.pushFront(1);
+      d.pushBack(4);
+      let dFirst = d.popFront().unwrap();
+      let dLast = d.popBack().unwrap();
+
+      let h = Heap([5, 1, 4, 2, 3]);
+      h.push(0);
+      let minVal = h.pop().unwrap();
+      let sorted = h.toList();
+
+      let parts = "a,b,c".split(",");
+      let sub = "hello"[1:4];
+    `);
+
+    expect(vm.getGlobal("r2")).toEqual({
+      kind: "List",
+      elements: [0, 2, 4, 6, 8].map((n) => ({ kind: "Int", value: n })),
+    });
+    expect(vm.getGlobal("sliced")).toEqual({
+      kind: "List",
+      elements: [2, 3, 4].map((n) => ({ kind: "Int", value: n })),
+    });
+    expect(vm.getGlobal("popped")).toEqual({ kind: "Int", value: 6 });
+    expect(vm.getGlobal("has3")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("missing")).toEqual({ kind: "Int", value: -1 });
+    expect(vm.getGlobal("gotA")).toEqual({ kind: "Int", value: 10 });
+    expect(vm.getGlobal("dFirst")).toEqual({ kind: "Int", value: 1 });
+    expect(vm.getGlobal("dLast")).toEqual({ kind: "Int", value: 4 });
+    expect(vm.getGlobal("minVal")).toEqual({ kind: "Int", value: 0 });
+    expect(vm.getGlobal("sorted")).toEqual({
+      kind: "List",
+      elements: [1, 2, 3, 4, 5].map((n) => ({ kind: "Int", value: n })),
+    });
+    expect(vm.getGlobal("parts")).toEqual({
+      kind: "List",
+      elements: ["a", "b", "c"].map((s) => ({ kind: "String", value: s })),
+    });
+    expect(vm.getGlobal("sub")).toEqual({ kind: "String", value: "ell" });
+  });
+
+  it("executes for loops (with break <value>, continue, matrix rows) and math module", () => {
+    const { vm } = runQED(`
+      import "math";
+
+      let total = 0;
+      for x in [1 to 10] {
+        if x % 2 == 0 { continue; }
+        total = total + x;
+      }
+
+      let found: Int? = for n in [1 to 20] {
+        if n * n > 30 { break n; }
+      };
+
+      let rowSum = 0;
+      for row in <1, 2; 3, 4> {
+        rowSum = rowSum + row.sum;
+      }
+
+      let trig = sin(π / 2) + cos(0);
+      let g = gcd(48, 18);
+      let l = lcm(4, 6);
+    `);
+
+    expect(vm.getGlobal("total")).toEqual({ kind: "Int", value: 25 });
+    expect(vm.getGlobal("found")).toEqual({ kind: "Int", value: 6 });
+    expect(vm.getGlobal("rowSum")).toEqual({ kind: "Int", value: 10 });
+    expect(vm.getGlobal("trig")).toEqual({ kind: "Double", value: 2 });
+    expect(vm.getGlobal("g")).toEqual({ kind: "Int", value: 6 });
+    expect(vm.getGlobal("l")).toEqual({ kind: "Int", value: 12 });
   });
 });
