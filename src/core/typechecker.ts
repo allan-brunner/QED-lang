@@ -275,7 +275,7 @@ export class TypeChecker {
     const fnType: Type = {
       kind: "Function",
       params,
-      returnType: this.resolveTypeNode(stmt.returnType),
+      returnType: this.resolveTypeNode(stmt.returnType, true),
       hasParens: stmt.hasParens ?? true,
     };
 
@@ -303,7 +303,7 @@ export class TypeChecker {
           throw new TypeCheckError(`Duplicate member '${methodName}' in class '${cls.name}'.`, member.identifier);
         }
         const params = this.resolveFuncParams(member);
-        const returnType = member.returnType ? this.resolveTypeNode(member.returnType) : methodName === "init" ? Types.Void : undefined;
+        const returnType = member.returnType ? this.resolveTypeNode(member.returnType, true) : methodName === "init" ? Types.Void : undefined;
         cls.methods.set(methodName, {
           params,
           returnType,
@@ -471,7 +471,7 @@ export class TypeChecker {
   private checkFuncBody(stmt: Extract<Stmt, { kind: "FuncDecl" }>, isMethod: boolean): void {
     const name = stmt.identifier.lexeme;
     const paramTypes = this.resolveFuncParams(stmt);
-    const declaredReturn = stmt.returnType ? this.resolveTypeNode(stmt.returnType) : undefined;
+    const declaredReturn = stmt.returnType ? this.resolveTypeNode(stmt.returnType, true) : undefined;
 
     const prevScope = this.scope;
     this.scope = new Scope(prevScope);
@@ -1448,14 +1448,14 @@ export class TypeChecker {
     }
   }
 
-  private resolveTypeNode(node: TypeNode): Type {
+  private resolveTypeNode(node: TypeNode, allowVoid = false): Type {
     let base: Type;
 
     if (node.kind === "FuncType") {
       base = {
         kind: "Function",
         params: node.params.map((p) => this.resolveTypeNode(p)),
-        returnType: this.resolveTypeNode(node.returnType),
+        returnType: this.resolveTypeNode(node.returnType, true),
       };
     } else {
       const params = node.typeParams ?? [];
@@ -1523,6 +1523,19 @@ export class TypeChecker {
             key: this.resolveTypeNode(params[0]),
             value: this.resolveTypeNode(params[1]),
           };
+          break;
+
+        case TokenType.TYPE_VOID:
+          if (!allowVoid) {
+            throw new TypeCheckError(
+              "'Void' can only be used as a function return type.",
+              node.name
+            );
+          }
+          if (node.optional) {
+            throw new TypeCheckError("'Void' cannot be optional ('Void?').", node.name);
+          }
+          base = Types.Void;
           break;
 
         case TokenType.IDENT:

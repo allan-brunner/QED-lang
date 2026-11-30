@@ -288,7 +288,7 @@ export class Parser {
     return this.match(
       TokenType.TYPE_BIGINT, TokenType.TYPE_INT, TokenType.TYPE_FLOAT,
       TokenType.TYPE_DOUBLE, TokenType.TYPE_COMPLEX, TokenType.TYPE_BOOLEAN,
-      TokenType.TYPE_STRING
+      TokenType.TYPE_STRING, TokenType.TYPE_VOID
     );
   }
 

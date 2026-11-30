@@ -92,6 +92,7 @@ export enum TokenType {
   TYPE_DEQUE = "TYPE_DEQUE",
   TYPE_HEAP = "TYPE_HEAP",
   TYPE_MAP = "TYPE_MAP",
+  TYPE_VOID = "TYPE_VOID",
 
   // Literals & identifiers
   IDENT = "IDENT",
@@ -158,4 +159,5 @@ export const KEYWORDS: ReadonlyMap<string, TokenType> = new Map<string, TokenTyp
   Deque: TokenType.TYPE_DEQUE,
   Heap: TokenType.TYPE_HEAP,
   Map: TokenType.TYPE_MAP,
+  Void: TokenType.TYPE_VOID,
 }));
