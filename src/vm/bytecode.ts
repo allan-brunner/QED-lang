@@ -100,6 +100,8 @@ export enum OpCode {
   FIELD_INIT,         // [u16 protoIdx]        attach field initializer proto to class at peek(0)
   GET_PROP,           // [u16 nameIdx]         pop obj -> push field / bound method / builtin prop
   SET_PROP,           // [u16 nameIdx]         pop val, obj -> obj.name = val, push val
+  GET_SUPER,          // [u16 nameIdx]         pop superClass, receiver -> push bound/invoked super method
+  CONSTRUCT,          // [u16 initNameIdx, u8 argc] pop args, Class -> instantiate + run init
   INVOKE,             // [u16 nameIdx, u8 argc] invoke obj.name(args...) directly
   IMPORT_BUILTIN,     // [u16 modNameIdx]      load built-in module symbols into globals
 }
@@ -196,6 +198,8 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.FIELD_INIT]: { name: "FIELD_INIT", operands: "const16" },
   [OpCode.GET_PROP]: { name: "GET_PROP", operands: "const16" },
   [OpCode.SET_PROP]: { name: "SET_PROP", operands: "const16" },
+  [OpCode.GET_SUPER]: { name: "GET_SUPER", operands: "const16" },
+  [OpCode.CONSTRUCT]: { name: "CONSTRUCT", operands: "const16_u8" },
   [OpCode.INVOKE]: { name: "INVOKE", operands: "const16_u8" },
   [OpCode.IMPORT_BUILTIN]: { name: "IMPORT_BUILTIN", operands: "const16" },
 }
@@ -239,6 +243,12 @@ export class Chunk {
   public emitOpU16(op: OpCode, operand: number, loc: SourceLoc = NO_LOC): void {
     this.emitOp(op, loc);
     this.emitU16(operand, loc);
+  }
+
+  public emitOpU16U8(op: OpCode, u16: number, u8: number, loc: SourceLoc = NO_LOC): void {
+    this.emitOp(op, loc);
+    this.emitU16(u16, loc);
+    this.emitU8(u8, loc);
   }
 
   public addConstant(value: QValue): number {

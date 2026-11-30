@@ -805,6 +805,13 @@ export class Parser {
       return { kind: "ThisExpr", token };
     }
 
+    if (this.match(TokenType.SUPER)) {
+      const token = this.previous();
+      this.consume(TokenType.DOT, "Expected '.' after 'super'.");
+      const name = this.consume(TokenType.IDENT, "Expected superclass method name after 'super.'.");
+      return { kind: "SuperAccess", token, name };
+    }
+
     if (this.match(TokenType.LEFT_PAREN)) {
       const expr = this.parseExpression();
       this.consume(TokenType.RIGHT_PAREN, "Expected ')' after expression.");

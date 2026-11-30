@@ -16,6 +16,7 @@ export interface AnalysisResult {
   readonly tokens: readonly Token[];
   readonly ast: readonly Stmt[];
   readonly exprTypes: ReadonlyMap<Expr, Type>;
+  readonly resolvedNames: ReadonlyMap<Stmt | Expr, string>;
   readonly diagnostics: readonly Diagnostic[];
   readonly modules: ReadonlyMap<string, readonly Stmt[]>
 }
@@ -29,7 +30,7 @@ export function analyze(source: string, options: AnalyzeOptions = {}): AnalysisR
   } catch (err) {
     if (err instanceof QEDError) {
       diagnostics.push(err.toDiagnostic(options.file));
-      return { ok: false, tokens, ast: [], exprTypes: new Map(), diagnostics, modules: new Map() };
+      return { ok: false, tokens, ast: [], exprTypes: new Map(), resolvedNames: new Map(), diagnostics, modules: new Map() };
     }
     throw err;
   }
@@ -50,6 +51,7 @@ export function analyze(source: string, options: AnalyzeOptions = {}): AnalysisR
     tokens,
     ast: parsed.stmts,
     exprTypes: checker.exprTypes,
+    resolvedNames: checker.resolvedNames,
     diagnostics,
     modules: checker.loadedModules
   };

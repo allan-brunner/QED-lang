@@ -68,25 +68,31 @@ export class Compiler {
   private readonly root: Compiler;
 
   private exprTypes?: ReadonlyMap<Expr, Type>;
+  private resolvedNames?: ReadonlyMap<Stmt | Expr, string>;
+  private readonly superClassName?: string;
   private scopeDepth: number;
   private nextLocalSlot = 0;
   private operandDepth = 0;
 
   constructor(
     private readonly enclosing?: Compiler,
-    private readonly returnNumericTag?: NumericTag
+    private readonly returnNumericTag?: NumericTag,
+    superClassName?: string
   ) {
     this.root = enclosing ? enclosing.root : this;
     this.scopeDepth = enclosing ? 1 : 0;
+    this.superClassName = superClassName ?? enclosing?.superClassName;
   }
 
   public compileProgram(
     stmts: readonly Stmt[],
     returnLastExpr = false,
     exprTypes?: ReadonlyMap<Expr, Type>,
-    modules?: ReadonlyMap<string, readonly Stmt[]>
+    modules?: ReadonlyMap<string, readonly Stmt[]>,
+    resolvedNames?: ReadonlyMap<Stmt | Expr, string>
   ): FunctionProto {
     this.exprTypes = exprTypes;
+    this.resolvedNames = resolvedNames;
 
     const importedGroups = modules ? [...modules.values()] : [];
     const allGroups: readonly (readonly Stmt[])[] = [...importedGroups, stmts];
@@ -155,17 +161,19 @@ export class Compiler {
           this.chunk.emitOpU16(OpCode.FIELD_INIT, protoIdx, clsLoc);
         }
 
+        const superName = stmt.inherits?.lexeme;
         for (const member of stmt.members) {
           if (member.kind !== "FuncDecl") continue;
           const mLoc = locOf(member.identifier);
-          const mProto = this.compileFunctionProto(member, true, clsName);
+          const mProto = this.compileFunctionProto(member, true, clsName, superName);
           const mProtoIdx = this.chunk.addConstant({
             kind: "Function",
             proto: mProto,
             upvalues: [],
           });
           this.chunk.emitOpU16(OpCode.CLOSURE, mProtoIdx, mLoc);
-          const mNameIdx = this.chunk.addConstant(V.str(member.identifier.lexeme));
+          const mKey = this.root.resolvedNames?.get(member) ?? member.identifier.lexeme;
+          const mNameIdx = this.chunk.addConstant(V.str(mKey));
           this.chunk.emitOpU16(OpCode.METHOD, mNameIdx, mLoc);
         }
 
@@ -180,7 +188,8 @@ export class Compiler {
         const proto = this.compileFunctionProto(stmt);
         const protoIdx = this.chunk.addConstant({ kind: "Function", proto, upvalues: [] });
         this.chunk.emitOpU16(OpCode.CLOSURE, protoIdx, fnLoc);
-        const nameIdx = this.chunk.addConstant(V.str(stmt.identifier.lexeme));
+        const fnKey = this.root.resolvedNames?.get(stmt) ?? stmt.identifier.lexeme;
+        const nameIdx = this.chunk.addConstant(V.str(fnKey));
         this.chunk.emitOpU16(OpCode.DEFINE_GLOBAL, nameIdx, fnLoc);
       }
     }
@@ -227,9 +236,10 @@ export class Compiler {
   private compileFunctionProto(
     stmt: Extract<Stmt, { kind: "FuncDecl" }>,
     isMethod = false,
-    className?: string
+    className?: string,
+    superClassName?: string
   ): FunctionProto {
-    const child = new Compiler(this, numericTagOf(stmt.returnType));
+    const child = new Compiler(this, numericTagOf(stmt.returnType), superClassName);
     const fnLoc = locOf(stmt.identifier);
 
     if (isMethod) {
@@ -548,19 +558,19 @@ export class Compiler {
 
       case "Identifier": {
         const loc = locOf(expr.token);
-        const local = this.resolveLocal(expr.name);
+        const lookupName = this.root.resolvedNames?.get(expr) ?? expr.name;
+        const local = this.resolveLocal(lookupName);
         if (local) {
           this.chunk.emitOpU16(OpCode.GET_LOCAL, local.slot, loc);
           return;
         }
-        const upvalue = this.resolveUpvalue(expr.name);
+        const upvalue = this.resolveUpvalue(lookupName);
         if (upvalue) {
           this.chunk.emitOpU16(OpCode.GET_UPVALUE, upvalue.index, loc);
           return;
         }
-        const nameIdx = this.chunk.addConstant(V.str(expr.name));
+        const nameIdx = this.chunk.addConstant(V.str(lookupName));
         this.chunk.emitOpU16(OpCode.GET_GLOBAL, nameIdx, loc);
-
         return;
       }
 
@@ -703,7 +713,8 @@ export class Compiler {
           for (const stmt of expr.statements) {
             if (stmt.kind === "FuncDecl") {
               const fnLoc = locOf(stmt.identifier);
-              const slot = this.declareLocal(stmt.identifier.lexeme);
+              const fnKey = this.root.resolvedNames?.get(stmt) ?? stmt.identifier.lexeme;
+              const slot = this.declareLocal(fnKey);
               const constIdx = this.chunk.addConstant(V.void);
               this.chunk.emitOpU16(OpCode.CLOSURE, constIdx, fnLoc);
               this.chunk.emitOpU16(OpCode.SET_LOCAL, slot, fnLoc);
@@ -930,7 +941,8 @@ export class Compiler {
 
       case "MemberAccess": {
         this.compileExpr(expr.object);
-        const nameIdx = this.chunk.addConstant(V.str(expr.name.lexeme));
+        const propKey = this.root.resolvedNames?.get(expr) ?? expr.name.lexeme;
+        const nameIdx = this.chunk.addConstant(V.str(propKey));
         this.chunk.emitOpU16(OpCode.GET_PROP, nameIdx, locOf(expr.name));
         return;
       }
@@ -950,12 +962,40 @@ export class Compiler {
         throw new Error("Compiler error: 'this' used outside a class method.");
       }
 
+      case "SuperAccess": {
+        const loc = locOf(expr.name);
+        if (!this.superClassName) {
+          throw new Error("Compiler error: 'super' used outside a subclass method.");
+        }
+        const thisLocal = this.resolveLocal("this");
+        if (thisLocal) {
+          this.chunk.emitOpU16(OpCode.GET_LOCAL, thisLocal.slot, loc);
+        } else {
+          const thisUp = this.resolveUpvalue("this");
+          if (!thisUp) throw new Error("Compiler error: 'this' unavailable for 'super'.");
+          this.chunk.emitOpU16(OpCode.GET_UPVALUE, thisUp.index, loc);
+        }
+        const superIdx = this.chunk.addConstant(V.str(this.superClassName));
+        this.chunk.emitOpU16(OpCode.GET_GLOBAL, superIdx, loc);
+        const methodKey = this.root.resolvedNames?.get(expr) ?? expr.name.lexeme;
+        const methodIdx = this.chunk.addConstant(V.str(methodKey));
+        this.chunk.emitOpU16(OpCode.GET_SUPER, methodIdx, loc);
+        return;
+      }
+
       case "FunctionCall": {
+        const loc = locOf(expr.token);
         this.compileExpr(expr.object);
         for (const arg of expr.args) {
           this.compileExpr(arg);
         }
-        this.chunk.emitOpU8(OpCode.CALL, expr.args.length, locOf(expr.token));
+        const resolvedInit = this.root.resolvedNames?.get(expr);
+        if (resolvedInit !== undefined) {
+          const initIdx = this.chunk.addConstant(V.str(resolvedInit));
+          this.chunk.emitOpU16U8(OpCode.CONSTRUCT, initIdx, expr.args.length, loc);
+        } else {
+          this.chunk.emitOpU8(OpCode.CALL, expr.args.length, loc);
+        }
         return;
       }
 

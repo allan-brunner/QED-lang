@@ -32,6 +32,7 @@ export type Expr =
   | { readonly kind: "Identifier"; readonly name: string; readonly token: Token }
   | { readonly kind: "Wildcard"; readonly token: Token }
   | { readonly kind: "ThisExpr"; readonly token: Token }
+  | { readonly kind: "SuperAccess"; readonly token: Token; readonly name: Token }
   | { readonly kind: "Grouping"; readonly expr: Expr }
   | { readonly kind: "ListLit"; readonly elements: readonly Expr[]; readonly token: Token }
   | { readonly kind: "ListDynamicLit"; readonly start: Expr; readonly end: Expr; readonly inclusive: boolean; readonly step?: Expr; readonly token: Token }

@@ -76,6 +76,7 @@ export enum TokenType {
   TO = "TO",
   UNTIL = "UNTIL",
   BY = "BY",
+  SUPER = "SUPER",
 
   // Built-in type keywords
   TYPE_BOOLEAN = "TYPE_BOOLEAN",
@@ -142,6 +143,7 @@ export const KEYWORDS: ReadonlyMap<string, TokenType> = new Map<string, TokenTyp
   to: TokenType.TO,
   until: TokenType.UNTIL,
   by: TokenType.BY,
+  super: TokenType.SUPER,
   _: TokenType.UNDERLINE,
 
   // Types

@@ -1,7 +1,7 @@
 import { Expr, Stmt, TypeNode } from "./ast.js";
 import { Token, TokenType } from "./token.js";
-import { Scope, SymbolEntry } from "./scope.js";
-import { Type, Types, commonType, isAssignable, isInteger, isNumeric, isOrdered, isOrderedNumeric, optionalOf, promoteInteger, promoteNumeric, typeEquals, typeToString, unwrapOptional } from "./types.js";
+import { FuncOverload, Scope, SymbolEntry } from "./scope.js";
+import { Type, Types, commonType, isAssignable, isInteger, isNumeric, isOrdered, isOrderedNumeric, mangleFuncName, optionalOf, paramsEqual, promoteInteger, promoteNumeric, typeEquals, typeToString, unwrapOptional } from "./types.js";
 import { BUILTIN_MODULES, lookupBuiltinMember } from "./builtins.js";
 import { Diagnostic, QEDError, TypeCheckError } from "./diagnostics.js";
 
@@ -15,6 +15,7 @@ interface ModuleExports {
   readonly classes: Map<string, ClassInfo>;
   readonly modules: Map<string, readonly Stmt[]>;
   readonly exprTypes: Map<Expr, Type>;
+  readonly resolvedNames: Map<Stmt | Expr, string>;
 }
 
 export interface TypeCheckerOptions {
@@ -37,19 +38,18 @@ interface FuncContext {
 interface FieldInfo {
   readonly type: Type;
   readonly isConst: boolean;
+  readonly token: Token;
 }
 
-interface MethodInfo {
-  readonly params: readonly Type[];
-  readonly returnType?: Type;
-  readonly hasParens: boolean;
+interface MethodInfo extends FuncOverload {
+  readonly token: Token;
 }
 
 interface ClassInfo {
   readonly name: string;
   parent?: string;
   readonly fields: Map<string, FieldInfo>;
-  readonly methods: Map<string, MethodInfo>;
+  readonly methods: Map<string, MethodInfo[]>;
 }
 
 export class TypeChecker {
@@ -68,6 +68,9 @@ export class TypeChecker {
 
   public readonly exprTypes = new Map<Expr, Type>();
   public readonly loadedModules = new Map<string, readonly Stmt[]>();
+
+  private currentMethodName?: string;
+  public readonly resolvedNames = new Map<Stmt | Expr, string>();
 
   private diagnostics: Diagnostic[] = [];
 
@@ -118,6 +121,12 @@ export class TypeChecker {
       this.capture(() => this.checkStmt(stmt));
     }
 
+    for (const stmt of stmts) {
+      if (stmt.kind === "ClassDecl" && stmt.inherits) {
+        this.capture(() => this.validateClassOverrides(stmt.identifier.lexeme));
+      }
+    }
+
     return this.diagnostics;
   }
 
@@ -138,6 +147,75 @@ export class TypeChecker {
           throw new TypeCheckError(`Circular inheritance detected involving '${cls.name}'.`, stmt.inherits);
         }
         cursor = this.classes.get(cursor)?.parent;
+      }
+    }
+  }
+
+  private validateClassOverrides(className: string): void {
+    const cls = this.classes.get(className);
+    if (!cls || !cls.parent) return;
+    const parentName = cls.parent;
+
+    for (const [fieldName, field] of cls.fields) {
+      if (this.lookupField(parentName, fieldName)) {
+        this.diagnostics.push(
+          new TypeCheckError(
+            `Class '${cls.name}' cannot redeclare inherited field '${fieldName}'.`,
+            field.token
+          ).toDiagnostic()
+        );
+      } else if (this.lookupMethods(parentName, fieldName).length > 0) {
+        this.diagnostics.push(
+          new TypeCheckError(
+            `Field '${fieldName}' in class '${cls.name}' conflicts with inherited method '${fieldName}'.`,
+            field.token
+          ).toDiagnostic()
+        );
+      }
+    }
+
+    for (const [methodName, overloads] of cls.methods) {
+      if (methodName === "init") continue;
+
+      const parentField = this.lookupField(parentName, methodName);
+      if (parentField) {
+        for (const m of overloads) {
+          this.diagnostics.push(
+            new TypeCheckError(
+              `Method '${methodName}' in class '${cls.name}' conflicts with inherited field '${methodName}'.`,
+              m.token
+            ).toDiagnostic()
+          );
+        }
+        continue;
+      }
+
+      const parentOverloads = this.lookupMethods(parentName, methodName);
+      if (parentOverloads.length === 0) continue;
+
+      for (const m of overloads) {
+        const parenConflict = parentOverloads.find((pm) => pm.hasParens !== m.hasParens);
+        if (parenConflict) {
+          this.diagnostics.push(
+            new TypeCheckError(
+              `Method '${methodName}' in class '${cls.name}' must match parameterless/parenthesized form of superclass method.`,
+              m.token
+            ).toDiagnostic()
+          );
+          continue;
+        }
+
+        const overridden = parentOverloads.find((pm) => paramsEqual(m.params, pm.params));
+        if (overridden && m.returnType && overridden.returnType) {
+          if (!isAssignable(m.returnType, overridden.returnType, this.isSubclass)) {
+            this.diagnostics.push(
+              new TypeCheckError(
+                `Override '${cls.name}.${methodName}' returns '${typeToString(m.returnType)}', which is not assignable to superclass return type '${typeToString(overridden.returnType)}'.`,
+                m.token
+              ).toDiagnostic()
+            );
+          }
+        }
       }
     }
   }
@@ -204,6 +282,7 @@ export class TypeChecker {
           classes: new Map(child.classes),
           modules: modMap,
           exprTypes: new Map(child.exprTypes),
+          resolvedNames: new Map(child.resolvedNames)
         };
         if (loadDiags.length === 0 && childDiags.length === 0) {
           this.moduleCache.set(importPath, exports);
@@ -221,6 +300,9 @@ export class TypeChecker {
     for (const [expr, type] of exports.exprTypes) {
       this.exprTypes.set(expr, type);
     }
+    for (const [node, mangled] of exports.resolvedNames) {
+      this.resolvedNames.set(node, mangled);
+    }
 
     for (const [name, clsInfo] of exports.classes) {
       const existing = this.classes.get(name);
@@ -234,16 +316,40 @@ export class TypeChecker {
     }
 
     for (const [name, entry] of exports.symbols) {
-      const existing = this.scope.lookup(name);
-      if (existing && existing !== entry) {
-        throw new TypeCheckError(
-          `Import '${importPath}' conflicts with existing symbol '${name}'.`,
-          stmt.path
-        );
-      }
+      const existing = this.scope.lookupOwn(name);
       if (!existing) {
-        this.scope.define(name, entry);
+        this.scope.define(
+          name,
+          entry.overloads ? { ...entry, overloads: [...entry.overloads] } : entry
+        );
+        continue;
       }
+      if (existing === entry) continue;
+
+      if (existing.overloads && entry.overloads) {
+        for (const ov of entry.overloads) {
+          if (existing.overloads.includes(ov)) continue;
+          if (existing.overloads.some((e) => !e.hasParens || !ov.hasParens)) {
+            throw new TypeCheckError(
+              `Import '${importPath}' conflicts with parameterless function '${name}'.`,
+              stmt.path
+            );
+          }
+          if (existing.overloads.some((e) => paramsEqual(e.params, ov.params))) {
+            throw new TypeCheckError(
+              `Import '${importPath}' has duplicate overload for function '${name}'.`,
+              stmt.path
+            );
+          }
+          existing.overloads.push(ov);
+        }
+        continue;
+      }
+
+      throw new TypeCheckError(
+        `Import '${importPath}' conflicts with existing symbol '${name}'.`,
+        stmt.path
+      );
     }
   }
 
@@ -262,26 +368,42 @@ export class TypeChecker {
   private hoistFuncSignature(stmt: Extract<Stmt, { kind: "FuncDecl" }>): void {
     const name = stmt.identifier.lexeme;
     const params = this.resolveFuncParams(stmt);
+    const hasParens = stmt.hasParens ?? true;
+    const returnType = stmt.returnType ? this.resolveTypeNode(stmt.returnType, true) : undefined;
+    const mangledName = mangleFuncName(name, params);
 
-    if (this.scope.hasOwnPendingFunc(name) || this.scope.hasOwn(name)) {
-      throw new TypeCheckError(`Function '${name}' is already declared in this scope.`, stmt.identifier);
-    }
+    this.resolvedNames.set(stmt, mangledName);
 
-    if (!stmt.returnType) {
-      this.scope.addPendingFunc(name);
+    const overload: FuncOverload = { params, returnType, hasParens, mangledName };
+    const existing = this.scope.lookupOwn(name);
+
+    if (!existing) {
+      const fnType: Type = {
+        kind: "Function",
+        params,
+        returnType: returnType ?? Types.Void,
+        hasParens,
+      };
+      this.scope.define(name, { type: fnType, isConst: true, overloads: [overload] });
       return;
     }
 
-    const fnType: Type = {
-      kind: "Function",
-      params,
-      returnType: this.resolveTypeNode(stmt.returnType, true),
-      hasParens: stmt.hasParens ?? true,
-    };
-
-    if (!this.scope.define(name, { type: fnType, isConst: true })) {
-      throw new TypeCheckError(`Function '${name}' is already declared in this scope.`, stmt.identifier);
+    if (!existing.overloads) {
+      throw new TypeCheckError(`'${name}' is already declared in this scope.`, stmt.identifier);
     }
+    if (!hasParens || existing.overloads.some((o) => !o.hasParens)) {
+      throw new TypeCheckError(
+        `Cannot overload parameterless function '${name}'.`,
+        stmt.identifier
+      );
+    }
+    if (existing.overloads.some((o) => paramsEqual(o.params, params))) {
+      throw new TypeCheckError(
+        `Duplicate overload for function '${name}(${params.map(typeToString).join(", ")})'.`,
+        stmt.identifier
+      );
+    }
+    existing.overloads.push(overload);
   }
 
   private hoistClassMembers(stmt: Extract<Stmt, { kind: "ClassDecl" }>): void {
@@ -296,19 +418,43 @@ export class TypeChecker {
         cls.fields.set(fieldName, {
           type: this.resolveTypeNode(member.typeAnnotation),
           isConst: member.isConst,
+          token: member.name,
         });
       } else if (member.kind === "FuncDecl") {
         const methodName = member.identifier.lexeme;
-        if (cls.fields.has(methodName) || cls.methods.has(methodName)) {
+        if (cls.fields.has(methodName)) {
           throw new TypeCheckError(`Duplicate member '${methodName}' in class '${cls.name}'.`, member.identifier);
         }
         const params = this.resolveFuncParams(member);
-        const returnType = member.returnType ? this.resolveTypeNode(member.returnType, true) : methodName === "init" ? Types.Void : undefined;
-        cls.methods.set(methodName, {
-          params,
-          returnType,
-          hasParens: member.hasParens ?? true,
-        });
+        const hasParens = member.hasParens ?? true;
+        if (methodName === "init" && !hasParens) {
+          throw new TypeCheckError("'init' constructor must declare parameter parentheses '()'.", member.identifier);
+        }
+        const returnType = member.returnType
+          ? this.resolveTypeNode(member.returnType, true)
+          : methodName === "init"
+            ? Types.Void
+            : undefined;
+        const mangledName = mangleFuncName(methodName, params);
+        this.resolvedNames.set(member, mangledName);
+
+        const list = cls.methods.get(methodName) ?? [];
+        if (list.length > 0) {
+          if (!hasParens || list.some((m) => !m.hasParens)) {
+            throw new TypeCheckError(
+              `Cannot overload parameterless method '${methodName}' in class '${cls.name}'.`,
+              member.identifier
+            );
+          }
+          if (list.some((m) => paramsEqual(m.params, params))) {
+            throw new TypeCheckError(
+              `Duplicate overload for method '${cls.name}.${methodName}(${params.map(typeToString).join(", ")})'.`,
+              member.identifier
+            );
+          }
+        }
+        list.push({ params, returnType, hasParens, mangledName, token: member.identifier });
+        cls.methods.set(methodName, list);
       }
     }
   }
@@ -438,7 +584,7 @@ export class TypeChecker {
                     member.name
                   );
                 }
-                cls.fields.set(fieldName, { type: initType, isConst: member.isConst });
+                cls.fields.set(fieldName, { type: initType, isConst: member.isConst, token: member.name });
               }
             });
           }
@@ -471,10 +617,23 @@ export class TypeChecker {
   private checkFuncBody(stmt: Extract<Stmt, { kind: "FuncDecl" }>, isMethod: boolean): void {
     const name = stmt.identifier.lexeme;
     const paramTypes = this.resolveFuncParams(stmt);
-    const declaredReturn = stmt.returnType ? this.resolveTypeNode(stmt.returnType, true) : undefined;
+    const declaredReturn = stmt.returnType
+      ? this.resolveTypeNode(stmt.returnType, true)
+      : isMethod && name === "init"
+        ? Types.Void
+        : undefined;
+    const mangledName = mangleFuncName(name, paramTypes);
+    this.resolvedNames.set(stmt, mangledName);
 
     const prevScope = this.scope;
+    const prevMethodName = this.currentMethodName;
     this.scope = new Scope(prevScope);
+    this.currentMethodName = isMethod
+      ? name
+      : prevMethodName
+        ? "<closure>"
+        : undefined;
+
     const fnCtx: FuncContext = { declaredReturn, inferredReturns: [] };
     this.funcStack.push(fnCtx);
 
@@ -493,6 +652,7 @@ export class TypeChecker {
       this.funcStack.pop();
       this.scope = prevScope;
       this.loopStack = prevLoops;
+      this.currentMethodName = prevMethodName;
     }
 
     if (declaredReturn) {
@@ -526,21 +686,13 @@ export class TypeChecker {
     }
 
     if (isMethod && this.currentClass) {
-      this.currentClass.methods.set(name, {
-        params: paramTypes,
-        returnType: inferred,
-        hasParens: stmt.hasParens ?? true,
-      });
+      const list = this.currentClass.methods.get(name);
+      const target = list?.find((m) => m.mangledName === mangledName);
+      if (target) target.returnType = inferred;
     } else {
-      prevScope.deletePendingFunc(name);
-      if (
-        !prevScope.define(name, {
-          type: { kind: "Function", params: paramTypes, returnType: inferred, hasParens: stmt.hasParens ?? true },
-          isConst: true,
-        })
-      ) {
-        throw new TypeCheckError(`Function '${name}' is already declared in this scope.`, stmt.identifier);
-      }
+      const entry = prevScope.lookupOwn(name);
+      const target = entry?.overloads?.find((o) => o.mangledName === mangledName);
+      if (target) target.returnType = inferred;
     }
   }
 
@@ -1018,13 +1170,20 @@ export class TypeChecker {
       case "Identifier": {
         const entry = this.scope.lookup(expr.name);
         if (!entry) {
-          if (this.scope.hasPendingFunc(expr.name)) {
+          throw new TypeCheckError(`Undefined identifier '${expr.name}'.`, expr.token);
+        }
+        if (entry.overloads) {
+          const chosen = this.resolveContextualOverload(entry.overloads, expected, expr.name, expr.token);
+          if (chosen.returnType === undefined) {
             throw new TypeCheckError(
               `Function '${expr.name}' is referenced before its return type is inferred; add an explicit return type.`,
               expr.token
             );
           }
-          throw new TypeCheckError(`Undefined identifier '${expr.name}'.`, expr.token);
+          this.resolvedNames.set(expr, chosen.mangledName);
+          return chosen.hasParens
+            ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, hasParens: true }
+            : chosen.returnType;
         }
         if (entry.type.kind === "Function" && entry.type.hasParens === false) {
           return entry.type.returnType;
@@ -1039,59 +1198,179 @@ export class TypeChecker {
         return { kind: "Class", name: this.currentClass.name };
       }
 
+      case "SuperAccess": {
+        if (!this.currentClass || !this.currentMethodName) {
+          throw new TypeCheckError("'super' can only be used inside a class method.", expr.token);
+        }
+        if (!this.currentClass.parent) {
+          throw new TypeCheckError(
+            `Class '${this.currentClass.name}' has no superclass.`,
+            expr.token
+          );
+        }
+        const prop = expr.name.lexeme;
+        if (prop === "init") {
+          throw new TypeCheckError("Use 'super.init(...)' as a call inside 'init'.", expr.name);
+        }
+        if (this.lookupField(this.currentClass.parent, prop)) {
+          throw new TypeCheckError(
+            `Cannot access field '${prop}' via 'super'; use 'this.${prop}' instead.`,
+            expr.name
+          );
+        }
+        const methods = this.lookupMethods(this.currentClass.parent, prop);
+        if (methods.length === 0) {
+          throw new TypeCheckError(
+            `Superclass '${this.currentClass.parent}' has no method '${prop}'.`,
+            expr.name
+          );
+        }
+        const chosen = this.resolveContextualOverload(
+          methods,
+          expected,
+          `${this.currentClass.parent}.${prop}`,
+          expr.name
+        );
+        if (chosen.returnType === undefined) {
+          throw new TypeCheckError(
+            `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
+            expr.name
+          );
+        }
+        this.resolvedNames.set(expr, chosen.mangledName);
+        return chosen.hasParens
+          ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, hasParens: true }
+          : chosen.returnType;
+      }
+
       case "MemberAccess": {
         const objType = this.checkExpr(expr.object);
-        const prop = expr.name.lexeme;
-
-        if (objType.kind === "Class") {
-          const field = this.lookupField(objType.name, prop);
-          if (field) return field.type;
-
-          const method = this.lookupMethod(objType.name, prop);
-          if (method) {
-            if (method.returnType === undefined) {
-              throw new TypeCheckError(
-                `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
-                expr.name
-              );
-            }
-            return method.hasParens
-              ? { kind: "Function", params: method.params, returnType: method.returnType, hasParens: true }
-              : method.returnType;
-          }
-
-          const classBuiltin = lookupBuiltinMember(objType, prop);
-          if (classBuiltin) return classBuiltin;
-
-          throw new TypeCheckError(`Class '${objType.name}' has no field or method '${prop}'.`, expr.name);
-        }
-
-        const builtin = lookupBuiltinMember(objType, prop);
-        if (builtin) return builtin;
-
-        throw new TypeCheckError(`Type '${typeToString(objType)}' has no property or method '${prop}'.`, expr.name);
+        return this.resolveMemberOnType(objType, expr, expected);
       }
 
       case "FunctionCall": {
         const builtCollection = this.checkCollectionConstructor(expr, expected);
         if (builtCollection) return builtCollection;
+
         if (
           expr.object.kind === "Identifier" &&
           !this.scope.lookup(expr.object.name) &&
           this.classes.has(expr.object.name)
         ) {
           const clsName = expr.object.name;
-          const initMethod = this.lookupMethod(clsName, "init");
-          const expectedParams = initMethod ? initMethod.params : [];
-          this.checkCallArgs(expr.args, expectedParams, clsName, expr.token);
+          const initOverloads = this.lookupInitOverloads(clsName);
+          if (initOverloads.length === 0) {
+            this.checkCallArgs(expr.args, [], clsName, expr.token);
+            this.resolvedNames.set(expr, "");
+          } else {
+            const chosen = this.resolveOverload(initOverloads, expr.args, clsName, expr.token);
+            this.resolvedNames.set(expr, chosen.mangledName);
+          }
           return { kind: "Class", name: clsName };
+        }
+
+        if (expr.object.kind === "Identifier") {
+          const entry = this.scope.lookup(expr.object.name);
+          if (entry?.overloads) {
+            const callable = entry.overloads.filter((o) => o.hasParens);
+            if (callable.length > 0) {
+              const chosen = this.resolveOverload(callable, expr.args, expr.object.name, expr.token);
+              if (chosen.returnType === undefined) {
+                throw new TypeCheckError(
+                  `Function '${expr.object.name}' is referenced before its return type is inferred; add an explicit return type.`,
+                  expr.object.token
+                );
+              }
+              this.resolvedNames.set(expr.object, chosen.mangledName);
+              return chosen.returnType;
+            }
+          }
+        }
+
+        if (expr.object.kind === "MemberAccess") {
+          const objType = this.checkExpr(expr.object.object);
+          const prop = expr.object.name.lexeme;
+          if (objType.kind === "Class" && !this.lookupField(objType.name, prop)) {
+            const methods = this.lookupMethods(objType.name, prop);
+            const callable = methods.filter((m) => m.hasParens);
+            if (callable.length > 0) {
+              const chosen = this.resolveOverload(
+                callable,
+                expr.args,
+                `${objType.name}.${prop}`,
+                expr.token
+              );
+              if (chosen.returnType === undefined) {
+                throw new TypeCheckError(
+                  `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
+                  expr.object.name
+                );
+              }
+              this.resolvedNames.set(expr.object, chosen.mangledName);
+              return chosen.returnType;
+            }
+          }
+          const callee = this.resolveMemberOnType(objType, expr.object);
+          if (callee.kind !== "Function") {
+            throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(callee)}'.`, expr.token);
+          }
+          this.checkCallArgs(expr.args, callee.params, prop, expr.token);
+          return callee.returnType;
+        }
+
+        if (expr.object.kind === "SuperAccess") {
+          if (!this.currentClass || !this.currentMethodName) {
+            throw new TypeCheckError("'super' can only be used inside a class method.", expr.object.token);
+          }
+          if (!this.currentClass.parent) {
+            throw new TypeCheckError(
+              `Class '${this.currentClass.name}' has no superclass.`,
+              expr.object.token
+            );
+          }
+          const prop = expr.object.name.lexeme;
+          if (prop === "init" && this.currentMethodName !== "init") {
+            throw new TypeCheckError("'super.init(...)' can only be called inside 'init'.", expr.object.name);
+          }
+          if (this.lookupField(this.currentClass.parent, prop)) {
+            throw new TypeCheckError(
+              `Cannot access field '${prop}' via 'super'; use 'this.${prop}' instead.`,
+              expr.object.name
+            );
+          }
+          const methods =
+            prop === "init"
+              ? this.lookupInitOverloads(this.currentClass.parent)
+              : this.lookupMethods(this.currentClass.parent, prop);
+          const callable = methods.filter((m) => m.hasParens);
+          if (callable.length > 0) {
+            const chosen = this.resolveOverload(
+              callable,
+              expr.args,
+              `super.${prop}`,
+              expr.token
+            );
+            if (chosen.returnType === undefined) {
+              throw new TypeCheckError(
+                `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
+                expr.object.name
+              );
+            }
+            this.resolvedNames.set(expr.object, chosen.mangledName);
+            return chosen.returnType;
+          }
+          const callee = this.checkExpr(expr.object);
+          if (callee.kind !== "Function") {
+            throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(callee)}'.`, expr.token);
+          }
+          this.checkCallArgs(expr.args, callee.params, `super.${prop}`, expr.token);
+          return callee.returnType;
         }
 
         const callee = this.checkExpr(expr.object);
         if (callee.kind !== "Function") {
           throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(callee)}'.`, expr.token);
         }
-
         this.checkCallArgs(expr.args, callee.params, "function", expr.token);
         return callee.returnType;
       }
@@ -1646,14 +1925,168 @@ export class TypeChecker {
     return undefined;
   }
 
-  private lookupMethod(className: string, methodName: string): MethodInfo | undefined {
+  private isAtLeastAsSpecific(a: FuncOverload, b: FuncOverload): boolean {
+    return a.params.every((p, i) => isAssignable(p, b.params[i], this.isSubclass));
+  }
+
+  private resolveOverload<T extends FuncOverload>(
+    candidates: readonly T[],
+    args: readonly Expr[],
+    label: string,
+    token: Token
+  ): T {
+    const arityMatches = candidates.filter((c) => c.params.length === args.length);
+    if (arityMatches.length === 0) {
+      const sigs = candidates
+        .map((c) => `${label}(${c.params.map(typeToString).join(", ")})`)
+        .join(" | ");
+      throw new TypeCheckError(
+        `No overload of '${label}' takes ${args.length} argument(s). Available: ${sigs}`,
+        token
+      );
+    }
+
+    if (arityMatches.length === 1) {
+      const only = arityMatches[0];
+      this.checkCallArgs(args, only.params, label, token);
+      return only;
+    }
+
+    const argTypes = args.map((arg, i) => {
+      const firstParam = arityMatches[0].params[i];
+      const sharedExpected = arityMatches.every((c) => typeEquals(c.params[i], firstParam))
+        ? firstParam
+        : undefined;
+      return this.checkExpr(arg, sharedExpected);
+    });
+
+    const viable = arityMatches.filter((c) =>
+      argTypes.every((argT, i) => isAssignable(argT, c.params[i], this.isSubclass))
+    );
+
+    if (viable.length === 0) {
+      const got = argTypes.map(typeToString).join(", ");
+      const sigs = arityMatches
+        .map((c) => `(${c.params.map(typeToString).join(", ")})`)
+        .join(" | ");
+      throw new TypeCheckError(
+        `No matching overload for '${label}(${got})'. Candidates: ${sigs}`,
+        token
+      );
+    }
+
+    if (viable.length === 1) return viable[0];
+
+    const best = viable.filter((cand) =>
+      viable.every(
+        (other) =>
+          other === cand ||
+          (this.isAtLeastAsSpecific(cand, other) && !this.isAtLeastAsSpecific(other, cand))
+      )
+    );
+
+    if (best.length === 1) return best[0];
+
+    const got = argTypes.map(typeToString).join(", ");
+    const sigs = viable
+      .map((c) => `(${c.params.map(typeToString).join(", ")})`)
+      .join(" | ");
+    throw new TypeCheckError(
+      `Ambiguous call to '${label}(${got})'. Matching overloads: ${sigs}`,
+      token
+    );
+  }
+
+  private resolveContextualOverload<T extends FuncOverload>(
+    candidates: readonly T[],
+    expected: Type | undefined,
+    label: string,
+    token: Token
+  ): T {
+    if (candidates.length === 1) return candidates[0];
+
+    const target = unwrapOptional(expected);
+    if (target?.kind === "Function") {
+      const exact = candidates.filter(
+        (c) =>
+          c.hasParens &&
+          paramsEqual(c.params, target.params) &&
+          c.returnType !== undefined &&
+          isAssignable(c.returnType, target.returnType, this.isSubclass)
+      );
+      if (exact.length === 1) return exact[0];
+    }
+
+    throw new TypeCheckError(
+      `Ambiguous reference to overloaded '${label}'; add a function type annotation or call it directly.`,
+      token
+    );
+  }
+
+  private lookupMethods(className: string, methodName: string): MethodInfo[] {
+    const collected: MethodInfo[] = [];
     let curr: string | undefined = className;
     while (curr) {
       const cls = this.classes.get(curr);
-      const method = cls?.methods.get(methodName);
-      if (method) return method;
+      const list = cls?.methods.get(methodName);
+      if (list) {
+        for (const m of list) {
+          if (!collected.some((existing) => paramsEqual(existing.params, m.params))) {
+            collected.push(m);
+          }
+        }
+      }
       curr = cls?.parent;
     }
-    return undefined;
+    return collected;
+  }
+
+  private lookupInitOverloads(className: string): MethodInfo[] {
+    let curr: string | undefined = className;
+    while (curr) {
+      const cls = this.classes.get(curr);
+      const inits = cls?.methods.get("init");
+      if (inits && inits.length > 0) return inits;
+      curr = cls?.parent;
+    }
+    return [];
+  }
+
+  private resolveMemberOnType(
+    objType: Type,
+    expr: Extract<Expr, { kind: "MemberAccess" }>,
+    expected?: Type
+  ): Type {
+    const prop = expr.name.lexeme;
+
+    if (objType.kind === "Class") {
+      const field = this.lookupField(objType.name, prop);
+      if (field) return field.type;
+
+      const methods = this.lookupMethods(objType.name, prop);
+      if (methods.length > 0) {
+        const chosen = this.resolveContextualOverload(methods, expected, `${objType.name}.${prop}`, expr.name);
+        if (chosen.returnType === undefined) {
+          throw new TypeCheckError(
+            `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
+            expr.name
+          );
+        }
+        this.resolvedNames.set(expr, chosen.mangledName);
+        return chosen.hasParens
+          ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, hasParens: true }
+          : chosen.returnType;
+      }
+
+      const classBuiltin = lookupBuiltinMember(objType, prop);
+      if (classBuiltin) return classBuiltin;
+
+      throw new TypeCheckError(`Class '${objType.name}' has no field or method '${prop}'.`, expr.name);
+    }
+
+    const builtin = lookupBuiltinMember(objType, prop);
+    if (builtin) return builtin;
+
+    throw new TypeCheckError(`Type '${typeToString(objType)}' has no property or method '${prop}'.`, expr.name);
   }
 }

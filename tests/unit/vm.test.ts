@@ -9,7 +9,7 @@ import { Parser } from "../../src/core/parser.js";
 function runQED(code: string) {
   const analysis = analyze(code);
   expect(analysis.diagnostics).toEqual([]);
-  const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes);
+  const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes, new Map(), analysis.resolvedNames);
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
   vm.run(proto);
@@ -27,7 +27,8 @@ function runQEDWithModules(code: string, modules: Record<string, string>) {
     analysis.ast,
     false,
     analysis.exprTypes,
-    analysis.modules
+    analysis.modules,
+    analysis.resolvedNames
   );
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
@@ -645,5 +646,113 @@ describe("VM & Compiler - Classes, Inheritance & Multi-File Imports", () => {
     // `base` executed exactly once despite diamond import through `a` and `b`
     expect(vm.getGlobal("combined")).toEqual({ kind: "Int", value: 11 });
     expect(vm.getGlobal("vol")).toEqual({ kind: "Double", value: Math.PI * 20 });
+  });
+});
+
+describe("VM & Compiler - Overloading, Overriding & super", () => {
+  it("resolves overloaded top-level, local, and first-class functions by specificity", () => {
+    const { vm } = runQED(`
+      func describe(x: Int): String => "int:" + x;
+      func describe(x: Double): String => "double:" + x;
+      func describe(x: String): String => "str:" + x;
+      func describe(a: Int, b: Int): String => "pair:" + (a + b);
+
+      let a = describe(5);        // exact Int beats Double
+      let b = describe(2.5);      // Float widens to Double
+      let c = describe("hi");
+      let d = describe(3, 4);
+
+      // Contextual disambiguation for first-class function values
+      let fInt: (Int) -> String = describe;
+      let fStr: (String) -> String = describe;
+      let e = fInt(9);
+      let f = fStr("ok");
+
+      // Local block overloads
+      let localRes = {
+        func bump(x: Int): Int => x + 1;
+        func bump(s: String): Int => s.length;
+        bump(10) + bump("abcd")
+      };
+    `);
+
+    expect(vm.getGlobal("a")).toEqual({ kind: "String", value: "int:5" });
+    expect(vm.getGlobal("b")).toEqual({ kind: "String", value: "double:2.5" });
+    expect(vm.getGlobal("c")).toEqual({ kind: "String", value: "str:hi" });
+    expect(vm.getGlobal("d")).toEqual({ kind: "String", value: "pair:7" });
+    expect(vm.getGlobal("e")).toEqual({ kind: "String", value: "int:9" });
+    expect(vm.getGlobal("f")).toEqual({ kind: "String", value: "str:ok" });
+    expect(vm.getGlobal("localRes")).toEqual({ kind: "Int", value: 15 });
+  });
+
+  it("supports overloaded init constructors, overloaded methods, covariant overrides, and 3-level super chains", () => {
+    const { vm } = runQED(`
+      class Animal {
+        let name: String = "unknown";
+        func init() {}
+        func init(name: String) {
+          this.name = name;
+        }
+        func speak(): String => this.name + ": ...";
+        func speak(times: Int): String => this.name + "x" + times;
+        func clone(): Animal => Animal(this.name);
+      }
+
+      class Dog inherits Animal {
+        func init(name: String) {
+          super.init(name);
+        }
+        func speak(): String => super.speak() + " woof";
+        // Covariant return type override (Dog <: Animal)
+        func clone(): Dog => Dog(this.name);
+      }
+
+      class Puppy inherits Dog {
+        func init(name: String) {
+          super.init(name);
+        }
+        func speak(): String => super.speak() + "!";
+        func makeSpeaker(): () -> String {
+          func inner(): String => super.speak();
+          return inner;
+        }
+      }
+
+      let a0 = Animal();
+      let p = Puppy("Max");
+      let poly: Animal = p;
+
+      let s1 = poly.speak();          // Dynamic dispatch through 3-level super chain
+      let s2 = poly.speak(3);         // Inherited overload
+      let s3 = p.makeSpeaker()();     // super inside closure
+      let cloned: Dog = p.clone();    // Covariant override
+    `);
+
+    expect(vm.getGlobal("a0")).toMatchObject({ kind: "Instance" });
+    expect(vm.getGlobal("s1")).toEqual({ kind: "String", value: "Max: ... woof!" });
+    expect(vm.getGlobal("s2")).toEqual({ kind: "String", value: "Maxx3" });
+    expect(vm.getGlobal("s3")).toEqual({ kind: "String", value: "Max: ... woof" });
+    expect(vm.getGlobal("cloned")).toMatchObject({ kind: "Instance" });
+  });
+
+  it("rejects incompatible overrides, field shadowing, and ambiguous overload calls", () => {
+    const badOverride = analyze(`
+      class Base { func f(x: Int): Int => x; }
+      class Sub inherits Base { func f(x: Int): String => "nope"; }
+    `);
+    expect(badOverride.ok).toBe(false);
+
+    const badShadow = analyze(`
+      class Base { let x: Int = 1; }
+      class Sub inherits Base { let x: String = "bad"; }
+    `);
+    expect(badShadow.ok).toBe(false);
+
+    const ambiguous = analyze(`
+      func mix(a: Int, b: Double): Int => 1;
+      func mix(a: Double, b: Int): Int => 2;
+      let r = mix(1, 2);
+    `);
+    expect(ambiguous.ok).toBe(false);
   });
 });

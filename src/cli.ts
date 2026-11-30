@@ -76,7 +76,7 @@ function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: bo
     return;
   }
 
-  const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes, analysis.modules);
+  const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes, analysis.modules, analysis.resolvedNames);
 
   if (options.showDisasm) {
     console.log(disassembleChunk(proto.chunk, displayName));
@@ -151,7 +151,7 @@ function startRepl(initialDisasm: boolean): void {
       return;
     }
 
-    const proto = new Compiler().compileProgram(parsed.stmts, printResult, checker.exprTypes, checker.loadedModules);
+    const proto = new Compiler().compileProgram(parsed.stmts, printResult, checker.exprTypes, checker.loadedModules, checker.resolvedNames);
 
     if (showDisasm) {
       console.log(disassembleChunk(proto.chunk, label));
