@@ -1,113 +1,117 @@
 export type PrimitiveName =
-    | "Int"
-    | "BigInt"
-    | "Float"
-    | "Double"
-    | "Complex"
-    | "Boolean"
-    | "String"
-    | "None"
-    | "Void"
-    | "Never";
+  | "Int"
+  | "BigInt"
+  | "Float"
+  | "Double"
+  | "Complex"
+  | "Boolean"
+  | "String"
+  | "None"
+  | "Void"
+  | "Never";
 
 export type Type =
-    | { readonly kind: "Primitive"; readonly name: PrimitiveName }
-    | { readonly kind: "Optional"; readonly inner: Type }
-    | { readonly kind: "List"; readonly element: Type }
-    | { readonly kind: "Set"; readonly element: Type }
-    | { readonly kind: "Deque"; readonly element: Type }
-    | { readonly kind: "Heap"; readonly element: Type }
-    | { readonly kind: "Map"; readonly key: Type; readonly value: Type }
-    | { readonly kind: "Vector"; readonly element: Type }
-    | { readonly kind: "Matrix"; readonly element: Type }
-    | { readonly kind: "Function"; readonly params: readonly Type[]; readonly returnType: Type; readonly hasParens?: boolean; }
-    | { readonly kind: "Class"; readonly name: string };
+  | { readonly kind: "Any" }
+  | { readonly kind: "Primitive"; readonly name: PrimitiveName }
+  | { readonly kind: "Optional"; readonly inner: Type }
+  | { readonly kind: "List"; readonly element: Type }
+  | { readonly kind: "Set"; readonly element: Type }
+  | { readonly kind: "Deque"; readonly element: Type }
+  | { readonly kind: "Heap"; readonly element: Type }
+  | { readonly kind: "Map"; readonly key: Type; readonly value: Type }
+  | { readonly kind: "Vector"; readonly element: Type }
+  | { readonly kind: "Matrix"; readonly element: Type }
+  | { readonly kind: "Function"; readonly params: readonly Type[]; readonly returnType: Type; readonly hasParens?: boolean; }
+  | { readonly kind: "Class"; readonly name: string };
 
 export type SubclassChecker = (sub: string, sup: string) => boolean;
 
 const NUMERIC_RANK: Partial<Record<PrimitiveName, number>> = {
-    Int: 0,
-    BigInt: 1,
-    Float: 2,
-    Double: 3,
-    Complex: 4,
+  Int: 0,
+  BigInt: 1,
+  Float: 2,
+  Double: 3,
+  Complex: 4,
 };
 
 export function isNumeric(t: Type): boolean {
-    return t.kind === "Primitive" && NUMERIC_RANK[t.name] !== undefined;
+  return t.kind === "Primitive" && NUMERIC_RANK[t.name] !== undefined;
 }
 
 export function isInteger(t: Type): boolean {
-    return t.kind === "Primitive" && (t.name === "Int" || t.name === "BigInt");
+  return t.kind === "Primitive" && (t.name === "Int" || t.name === "BigInt");
 }
 
 export function isOrdered(t: Type): boolean {
-    return isOrderedNumeric(t) || (t.kind === "Primitive" && t.name === "String");
+  return isOrderedNumeric(t) || (t.kind === "Primitive" && t.name === "String");
 }
 
 export function isOrderedNumeric(t: Type): boolean {
-    return isNumeric(t) && !(t.kind === "Primitive" && t.name === "Complex");
+  return isNumeric(t) && !(t.kind === "Primitive" && t.name === "Complex");
 }
 
 // Singleton helpers for common primitives
 export const Types = {
-    Int: { kind: "Primitive", name: "Int" },
-    BigInt: { kind: "Primitive", name: "BigInt" },
-    Float: { kind: "Primitive", name: "Float" },
-    Double: { kind: "Primitive", name: "Double" },
-    Complex: { kind: "Primitive", name: "Complex" },
-    Boolean: { kind: "Primitive", name: "Boolean" },
-    String: { kind: "Primitive", name: "String" },
-    None: { kind: "Primitive", name: "None" },
-    Void: { kind: "Primitive", name: "Void" },
-    Never: { kind: "Primitive", name: "Never" },
-} as const satisfies Record<PrimitiveName, Type>;
+  Any: { kind: "Any" } as const,
+  Int: { kind: "Primitive", name: "Int" },
+  BigInt: { kind: "Primitive", name: "BigInt" },
+  Float: { kind: "Primitive", name: "Float" },
+  Double: { kind: "Primitive", name: "Double" },
+  Complex: { kind: "Primitive", name: "Complex" },
+  Boolean: { kind: "Primitive", name: "Boolean" },
+  String: { kind: "Primitive", name: "String" },
+  None: { kind: "Primitive", name: "None" },
+  Void: { kind: "Primitive", name: "Void" },
+  Never: { kind: "Primitive", name: "Never" },
+} as const satisfies Record<PrimitiveName | "Any", Type>;
 
 export const optionalOf = (inner: Type): Type =>
-    inner.kind === "Optional" ? inner : { kind: "Optional", inner };
+  inner.kind === "Optional" ? inner : { kind: "Optional", inner };
 
 export function typeToString(t: Type): string {
-    switch (t.kind) {
-        case "Primitive": return t.name;
-        case "Optional": return `${typeToString(t.inner)}?`;
-        case "List": return `List<${typeToString(t.element)}>`;
-        case "Set": return `Set<${typeToString(t.element)}>`;
-        case "Deque": return `Deque<${typeToString(t.element)}>`;
-        case "Heap": return `Heap<${typeToString(t.element)}>`;
-        case "Map": return `Map<${typeToString(t.key)}, ${typeToString(t.value)}>`;
-        case "Vector": return `Vector<${typeToString(t.element)}>`;
-        case "Matrix": return `Matrix<${typeToString(t.element)}>`;
-        case "Class": return t.name;
-        case "Function":
-            return `(${t.params.map(typeToString).join(", ")}) -> ${typeToString(t.returnType)}`;
-    }
+  switch (t.kind) {
+    case "Any": return "Any";
+    case "Primitive": return t.name;
+    case "Optional": return `${typeToString(t.inner)}?`;
+    case "List": return `List<${typeToString(t.element)}>`;
+    case "Set": return `Set<${typeToString(t.element)}>`;
+    case "Deque": return `Deque<${typeToString(t.element)}>`;
+    case "Heap": return `Heap<${typeToString(t.element)}>`;
+    case "Map": return `Map<${typeToString(t.key)}, ${typeToString(t.value)}>`;
+    case "Vector": return `Vector<${typeToString(t.element)}>`;
+    case "Matrix": return `Matrix<${typeToString(t.element)}>`;
+    case "Class": return t.name;
+    case "Function":
+      return `(${t.params.map(typeToString).join(", ")}) -> ${typeToString(t.returnType)}`;
+  }
 }
 
 export function typeEquals(a: Type, b: Type): boolean {
-    if (a.kind !== b.kind) return false;
-    switch (a.kind) {
-        case "Primitive": return a.name === (b as typeof a).name;
-        case "Optional": return typeEquals(a.inner, (b as typeof a).inner);
-        case "List":
-        case "Set":
-        case "Deque":
-        case "Heap": return typeEquals(a.element, (b as typeof a).element);
-        case "Map": {
-            const bm = b as typeof a;
-            return typeEquals(a.key, bm.key) && typeEquals(a.value, bm.value);
-        }
-        case "Vector":
-        case "Matrix": return typeEquals(a.element, (b as typeof a).element);
-        case "Class": return a.name === (b as typeof a).name;
-        case "Function": {
-            const bf = b as typeof a;
-            return (
-                a.params.length === bf.params.length &&
-                a.params.every((p, i) => typeEquals(p, bf.params[i])) &&
-                typeEquals(a.returnType, bf.returnType)
-            );
-        }
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "Any": return b.kind === "Any";
+    case "Primitive": return a.name === (b as typeof a).name;
+    case "Optional": return typeEquals(a.inner, (b as typeof a).inner);
+    case "List":
+    case "Set":
+    case "Deque":
+    case "Heap": return typeEquals(a.element, (b as typeof a).element);
+    case "Map": {
+      const bm = b as typeof a;
+      return typeEquals(a.key, bm.key) && typeEquals(a.value, bm.value);
     }
+    case "Vector":
+    case "Matrix": return typeEquals(a.element, (b as typeof a).element);
+    case "Class": return a.name === (b as typeof a).name;
+    case "Function": {
+      const bf = b as typeof a;
+      return (
+        a.params.length === bf.params.length &&
+        a.params.every((p, i) => typeEquals(p, bf.params[i])) &&
+        typeEquals(a.returnType, bf.returnType)
+      );
+    }
+  }
 }
 
 /**
@@ -115,93 +119,96 @@ export function typeEquals(a: Type, b: Type): boolean {
  * or `undefined` if either operand is non-numeric.
  */
 export function promoteNumeric(a: Type, b: Type): Type | undefined {
-    if (a.kind !== "Primitive" || b.kind !== "Primitive") return undefined;
-    const rankA = NUMERIC_RANK[a.name];
-    const rankB = NUMERIC_RANK[b.name];
-    if (rankA === undefined || rankB === undefined) return undefined;
+  if (a.kind !== "Primitive" || b.kind !== "Primitive") return undefined;
+  const rankA = NUMERIC_RANK[a.name];
+  const rankB = NUMERIC_RANK[b.name];
+  if (rankA === undefined || rankB === undefined) return undefined;
 
-    // Preserve precision when mixing BigInt with 32-bit Float
-    if (
-        (a.name === "BigInt" && b.name === "Float") ||
-        (a.name === "Float" && b.name === "BigInt")
-    ) {
-        return Types.Double;
-    }
+  // Preserve precision when mixing BigInt with 32-bit Float
+  if (
+    (a.name === "BigInt" && b.name === "Float") ||
+    (a.name === "Float" && b.name === "BigInt")
+  ) {
+    return Types.Double;
+  }
 
-    return rankA >= rankB ? a : b;
+  return rankA >= rankB ? a : b;
 }
 
 export function promoteInteger(a: Type, b: Type): Type | undefined {
-    if (!isInteger(a) || !isInteger(b)) return undefined;
-    return promoteNumeric(a, b);
+  if (!isInteger(a) || !isInteger(b)) return undefined;
+  return promoteNumeric(a, b);
 }
 
 export function isAssignable(source: Type, target: Type, isSubclass?: SubclassChecker): boolean {
-    if (source.kind === "Primitive" && source.name === "Never") return true;
-    if (typeEquals(source, target)) return true;
+  if (target.kind === "Any") {
+    return !(source.kind === "Primitive" && source.name === "Void");
+  }
+  if (source.kind === "Primitive" && source.name === "Never") return true;
+  if (typeEquals(source, target)) return true;
 
-    if (target.kind === "Optional") {
-        if (source.kind === "Primitive" && source.name === "None") return true;
-        return isAssignable(source, target.inner, isSubclass);
-    }
+  if (target.kind === "Optional") {
+    if (source.kind === "Primitive" && source.name === "None") return true;
+    return isAssignable(source, target.inner, isSubclass);
+  }
 
-    if (source.kind === "Class" && target.kind === "Class" && isSubclass) {
-        return isSubclass(source.name, target.name);
-    }
+  if (source.kind === "Class" && target.kind === "Class" && isSubclass) {
+    return isSubclass(source.name, target.name);
+  }
 
-    if (source.kind === "Primitive" && target.kind === "Primitive") {
-        const rankS = NUMERIC_RANK[source.name];
-        const rankT = NUMERIC_RANK[target.name];
-        if (rankS !== undefined && rankT !== undefined && rankS <= rankT) {
-            return !(source.name === "BigInt" && target.name === "Float");
-        }
+  if (source.kind === "Primitive" && target.kind === "Primitive") {
+    const rankS = NUMERIC_RANK[source.name];
+    const rankT = NUMERIC_RANK[target.name];
+    if (rankS !== undefined && rankT !== undefined && rankS <= rankT) {
+      return !(source.name === "BigInt" && target.name === "Float");
     }
+  }
 
-    if (source.kind === "Vector" && target.kind === "Vector") {
-        return isAssignable(source.element, target.element, isSubclass);
-    }
-    if (source.kind === "Matrix" && target.kind === "Matrix") {
-        return isAssignable(source.element, target.element, isSubclass);
-    }
+  if (source.kind === "Vector" && target.kind === "Vector") {
+    return isAssignable(source.element, target.element, isSubclass);
+  }
+  if (source.kind === "Matrix" && target.kind === "Matrix") {
+    return isAssignable(source.element, target.element, isSubclass);
+  }
 
-    return false;
+  return false;
 }
 
 export function unwrapOptional(t?: Type): Type | undefined {
-    return t?.kind === "Optional" ? t.inner : t;
+  return t?.kind === "Optional" ? t.inner : t;
 }
 
 /**
  * Finds the narrowest shared type for two expressions, or `undefined` if incompatible.
  */
 export function commonType(a: Type, b: Type, isSubclass?: SubclassChecker): Type | undefined {
-    if (typeEquals(a, b)) return a;
-    if (a.kind === "Primitive" && a.name === "Never") return b;
-    if (b.kind === "Primitive" && b.name === "Never") return a;
+  if (typeEquals(a, b)) return a;
+  if (a.kind === "Primitive" && a.name === "Never") return b;
+  if (b.kind === "Primitive" && b.name === "Never") return a;
 
-    if (a.kind === "Primitive" && a.name === "None") return optionalOf(b);
-    if (b.kind === "Primitive" && b.name === "None") return optionalOf(a);
+  if (a.kind === "Primitive" && a.name === "None") return optionalOf(b);
+  if (b.kind === "Primitive" && b.name === "None") return optionalOf(a);
 
-    if (a.kind === "Optional" || b.kind === "Optional") {
-        const innerA = a.kind === "Optional" ? a.inner : a;
-        const innerB = b.kind === "Optional" ? b.inner : b;
-        const merged = commonType(innerA, innerB, isSubclass);
-        return merged ? optionalOf(merged) : undefined;
-    }
+  if (a.kind === "Optional" || b.kind === "Optional") {
+    const innerA = a.kind === "Optional" ? a.inner : a;
+    const innerB = b.kind === "Optional" ? b.inner : b;
+    const merged = commonType(innerA, innerB, isSubclass);
+    return merged ? optionalOf(merged) : undefined;
+  }
 
-    const num = promoteNumeric(a, b);
-    if (num) return num;
+  const num = promoteNumeric(a, b);
+  if (num) return num;
 
-    if (a.kind === "Vector" && b.kind === "Vector") {
-        const elem = promoteNumeric(a.element, b.element);
-        return elem ? { kind: "Vector", element: elem } : undefined;
-    }
-    if (a.kind === "Matrix" && b.kind === "Matrix") {
-        const elem = promoteNumeric(a.element, b.element);
-        return elem ? { kind: "Matrix", element: elem } : undefined;
-    }
+  if (a.kind === "Vector" && b.kind === "Vector") {
+    const elem = promoteNumeric(a.element, b.element);
+    return elem ? { kind: "Vector", element: elem } : undefined;
+  }
+  if (a.kind === "Matrix" && b.kind === "Matrix") {
+    const elem = promoteNumeric(a.element, b.element);
+    return elem ? { kind: "Matrix", element: elem } : undefined;
+  }
 
-    if (isAssignable(a, b, isSubclass)) return b;
-    if (isAssignable(b, a, isSubclass)) return a;
-    return undefined;
+  if (isAssignable(a, b, isSubclass)) return b;
+  if (isAssignable(b, a, isSubclass)) return a;
+  return undefined;
 }

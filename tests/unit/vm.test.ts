@@ -61,7 +61,7 @@ describe("VM & Compiler - arithmetic, io, runtime errors", () => {
 
   it("handles short-circuit && and || without evaluating the skipped branch", () => {
     // If right-hand side executed, (1 / 0) would throw Division by zero
-    const { vm, proto } = runQED(`
+    const { vm } = runQED(`
       let a = false && (1 / 0 == 0);
       let b = true || (1 / 0 == 0);
       let c = true && (2 + 2 == 4);
@@ -83,7 +83,7 @@ describe("VM & Compiler - arithmetic, io, runtime errors", () => {
       println("  hello  ".trim.upper);
     `);
 
-    expect(output).toEqual(["answer = 42", "HELLO"]);
+    expect(output).toEqual(["answer = 42\n", "HELLO\n"]);
 
     const asm = disassembleChunk(proto.chunk, proto.name);
     expect(asm).toContain("IMPORT_BUILTIN");
@@ -458,6 +458,31 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
       elements: ["a", "b", "c"].map((s) => ({ kind: "String", value: s })),
     });
     expect(vm.getGlobal("sub")).toEqual({ kind: "String", value: "ell" });
+  });
+
+  it("supports no-newline print, .toString on all types, and implicit string printing", () => {
+    const { output, vm } = runQED(`
+    import "io";
+    class Box { let v = 7; }
+
+    let xs = [1, 2, 3];
+    let m = <1, 2; 3, 4>;
+    let b = Box();
+
+    let sList = xs.toString;
+    let sMat = m.toString;
+    let sObj = b.toString;
+
+    print("a");
+    print(42);
+    println(xs);
+    println(m);
+  `);
+
+    expect(vm.getGlobal("sList")).toEqual({ kind: "String", value: "[1, 2, 3]" });
+    expect(vm.getGlobal("sMat")).toEqual({ kind: "String", value: "<1, 2; 3, 4>" });
+    expect(vm.getGlobal("sObj")).toEqual({ kind: "String", value: "Box { v: 7 }" });
+    expect(output.join("")).toBe("a42[1, 2, 3]\n<1, 2; 3, 4>\n");
   });
 
   it("executes for loops (with break <value>, continue, matrix rows) and math module", () => {

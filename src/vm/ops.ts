@@ -813,8 +813,8 @@ export function matPower(m: MatVal, exp: number, loc: SourceLoc): MatVal {
 }
 
 export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QValue {
-  if (op === OpCode.ADD && a.kind === "String" && b.kind === "String") {
-    return V.str(a.value + b.value);
+  if (op === OpCode.ADD && a.kind === "String" || b.kind === "String") {
+    return V.str(valueToString(a) + valueToString(b));
   }
 
   // Scalar + Scalar

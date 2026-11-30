@@ -84,7 +84,7 @@ function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: bo
   }
 
   try {
-    const vm = new VM({ stdout: (line) => console.log(line) });
+    const vm = new VM({ stdout: (line) => process.stdout.write(line) });
     vm.run(proto);
   } catch (err) {
     if (err instanceof RuntimeError) {
@@ -99,7 +99,17 @@ function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: bo
 function startRepl(initialDisasm: boolean): void {
   let showDisasm = initialDisasm;
   let checker = new TypeChecker({ moduleLoader: createFsModuleLoader(process.cwd()) });
-  let vm = new VM({ stdout: (line) => console.log(line) });
+
+  let endsWithNewline = true;
+  const makeVm = () =>
+    new VM({
+      stdout: (chunk) => {
+        process.stdout.write(chunk);
+        if (chunk.length > 0) endsWithNewline = chunk.endsWith("\n");
+      },
+    });
+  let vm = makeVm();
+
   let buffer = "";
 
   const rl = readline.createInterface({
@@ -108,7 +118,7 @@ function startRepl(initialDisasm: boolean): void {
     prompt: "qed> ",
   });
 
-  console.log("QED REPL — type '.help' for commands, '.exit' or Ctrl+D to quit.");
+  console.log("QED REPL - type '.help' for commands, '.exit' or Ctrl+D to quit.");
   rl.prompt();
 
   const evalChunk = (code: string, label: string, printResult: boolean): void => {
@@ -149,6 +159,10 @@ function startRepl(initialDisasm: boolean): void {
 
     try {
       const value = vm.run(proto);
+      if (!endsWithNewline) {
+        process.stdout.write("\n");
+        endsWithNewline = true;
+      }
       if (printResult && value.kind !== "Void") {
         console.log(`=> ${valueToString(value)} : ${value.kind}`);
       }
@@ -181,7 +195,7 @@ function startRepl(initialDisasm: boolean): void {
           break;
         case ".reset":
           checker = new TypeChecker({ moduleLoader: createFsModuleLoader(process.cwd()) });
-          vm = new VM({ stdout: (line) => console.log(line) });
+          vm = makeVm();
           console.log("Session reset.");
           break;
         case ".load": {
