@@ -2,7 +2,7 @@ import { Expr, Stmt, TypeNode } from "./ast.js";
 import { Token, TokenType } from "./token.js";
 import { FuncOverload, Scope, SymbolEntry } from "./scope.js";
 import { Type, Types, commonType, isAssignable, isInteger, isNumeric, isOrdered, isOrderedNumeric, mangleFuncName, optionalOf, paramsEqual, promoteInteger, promoteNumeric, typeEquals, typeToString, unwrapOptional } from "./types.js";
-import { BUILTIN_MODULES, lookupBuiltinMember } from "./builtins.js";
+import { BUILTIN_MODULES, BUILTIN_MODULE_DOCS, BUILTIN_TYPE_DOCS, COLLECTION_CONSTRUCTOR_DOCS, lookupBuiltinMember, lookupBuiltinMemberInfo } from "./builtins.js";
 import { Diagnostic, QEDError, TypeCheckError } from "./diagnostics.js";
 
 export type ModuleLoader = (importPath: string) => {
@@ -22,7 +22,43 @@ export interface TypeCheckerOptions {
   readonly moduleLoader?: ModuleLoader;
   readonly moduleCache?: Map<string, ModuleExports>;
   readonly loadingModules?: Set<string>;
+  readonly collectIntelliSense?: boolean;
+  readonly completionProbe?: string;
 }
+
+export type SymbolKind =
+  | "variable"
+  | "const"
+  | "parameter"
+  | "function"
+  | "method"
+  | "field"
+  | "property"
+  | "class"
+  | "type"
+  | "module"
+  | "keyword";
+
+export interface HoverEntry {
+  readonly line: number;
+  readonly column: number;
+  readonly length: number;
+  readonly kind: SymbolKind;
+  readonly signature: string;
+  readonly doc?: string;
+}
+
+export type CompletionProbe =
+  | { readonly kind: "member"; readonly objType: Type }
+  | { readonly kind: "super"; readonly parentClass: string }
+  | { readonly kind: "type"; readonly allowVoid: boolean }
+  | {
+    readonly kind: "identifier";
+    readonly symbols: ReadonlyMap<string, SymbolEntry>;
+    readonly inClass: boolean;
+    readonly hasSuper: boolean;
+    readonly inMethod: boolean;
+  };
 
 interface LoopContext {
   readonly expectedValue?: Type;
@@ -39,6 +75,7 @@ interface FieldInfo {
   readonly type: Type;
   readonly isConst: boolean;
   readonly token: Token;
+  readonly doc?: string;
 }
 
 interface MethodInfo extends FuncOverload {
@@ -48,6 +85,7 @@ interface MethodInfo extends FuncOverload {
 interface ClassInfo {
   readonly name: string;
   parent?: string;
+  readonly doc?: string;
   readonly fields: Map<string, FieldInfo>;
   readonly methods: Map<string, MethodInfo[]>;
 }
@@ -74,6 +112,11 @@ export class TypeChecker {
 
   private diagnostics: Diagnostic[] = [];
 
+  private readonly collectIntelliSense: boolean;
+  private readonly completionProbe?: string;
+  public readonly hoverEntries: HoverEntry[] = [];
+  public probeResult?: CompletionProbe;
+
   private capture(fn: () => void): void {
     try {
       fn();
@@ -90,11 +133,15 @@ export class TypeChecker {
     this.moduleLoader = options.moduleLoader;
     this.moduleCache = options.moduleCache ?? new Map();
     this.loadingModules = options.loadingModules ?? new Set();
+    this.collectIntelliSense = options.collectIntelliSense ?? false;
+    this.completionProbe = options.completionProbe;
   }
 
   public checkProgram(stmts: readonly Stmt[]): Diagnostic[] {
     this.loadedModules.clear();
     this.diagnostics = [];
+    this.hoverEntries.length = 0;
+    this.probeResult = undefined;
     for (const stmt of stmts) {
       if (stmt.kind === "ImportDecl") this.capture(() => this.processImport(stmt));
     }
@@ -105,7 +152,7 @@ export class TypeChecker {
         if (this.classes.has(name)) {
           throw new TypeCheckError(`Class '${name}' is already declared.`, stmt.identifier);
         }
-        this.classes.set(name, { name, fields: new Map(), methods: new Map() });
+        this.classes.set(name, { name, doc: stmt.docComment, fields: new Map(), methods: new Map() });
       });
     }
     for (const stmt of stmts) {
@@ -139,6 +186,13 @@ export class TypeChecker {
         throw new TypeCheckError(`Superclass '${parentName}' is not defined.`, stmt.inherits);
       }
       cls.parent = parentName;
+      const parentCls = this.classes.get(parentName);
+      this.recordHover(
+        stmt.inherits,
+        "class",
+        `class ${parentCls.name}${parentCls.parent ? ` inherits ${parentCls.parent}` : ""}`,
+        parentCls?.doc
+      );
 
       // Cycle detection
       let cursor: string | undefined = parentName;
@@ -240,6 +294,7 @@ export class TypeChecker {
           this.scope.define(name, entry);
         }
       }
+      this.recordHover(stmt.path, "module", `import "${importPath}"`, BUILTIN_MODULE_DOCS.get(importPath));
       return;
     }
 
@@ -374,7 +429,7 @@ export class TypeChecker {
 
     this.resolvedNames.set(stmt, mangledName);
 
-    const overload: FuncOverload = { params, returnType, hasParens, mangledName };
+    const overload: FuncOverload = { params, returnType, hasParens, mangledName, doc: stmt.docComment };
     const existing = this.scope.lookupOwn(name);
 
     if (!existing) {
@@ -384,7 +439,7 @@ export class TypeChecker {
         returnType: returnType ?? Types.Void,
         hasParens,
       };
-      this.scope.define(name, { type: fnType, isConst: true, overloads: [overload] });
+      this.scope.define(name, { type: fnType, isConst: true, overloads: [overload], doc: stmt.docComment });
       return;
     }
 
@@ -419,6 +474,7 @@ export class TypeChecker {
           type: this.resolveTypeNode(member.typeAnnotation),
           isConst: member.isConst,
           token: member.name,
+          doc: member.docComment
         });
       } else if (member.kind === "FuncDecl") {
         const methodName = member.identifier.lexeme;
@@ -453,7 +509,7 @@ export class TypeChecker {
             );
           }
         }
-        list.push({ params, returnType, hasParens, mangledName, token: member.identifier });
+        list.push({ params, returnType, hasParens, mangledName, token: member.identifier, doc: member.docComment });
         cls.methods.set(methodName, list);
       }
     }
@@ -483,9 +539,15 @@ export class TypeChecker {
         }
 
         const varType = expected ?? initType;
-        if (!this.scope.define(stmt.name.lexeme, { type: varType, isConst: stmt.isConst })) {
+        if (!this.scope.define(stmt.name.lexeme, { type: varType, isConst: stmt.isConst, doc: stmt.docComment })) {
           throw new TypeCheckError(`Variable '${stmt.name.lexeme}' is already declared in this scope.`, stmt.name);
         }
+        this.recordHover(
+          stmt.name,
+          stmt.isConst ? "const" : "variable",
+          `${stmt.isConst ? "const" : "let"} ${stmt.name.lexeme}: ${typeToString(varType)}`,
+          stmt.docComment
+        );
         return;
       }
 
@@ -557,6 +619,7 @@ export class TypeChecker {
         const cls = this.classes.get(stmt.identifier.lexeme)!;
         const prevClass = this.currentClass;
         this.currentClass = cls;
+        this.recordHover(stmt.identifier, "class", `class ${cls.name} ${cls.parent ? `inherits ${cls.parent}` : ""}`, cls.doc);
 
         try {
           for (const member of stmt.members) {
@@ -572,6 +635,7 @@ export class TypeChecker {
                     member.name
                   );
                 }
+                this.recordHover(member.name, "field", `${member.isConst ? "const" : "let"} ${cls.name}.${member.name.lexeme}: ${typeToString(field.type)}`, field.doc);
               } else {
                 const fieldName = member.name.lexeme;
                 if (cls.fields.has(fieldName) || cls.methods.has(fieldName)) {
@@ -584,7 +648,8 @@ export class TypeChecker {
                     member.name
                   );
                 }
-                cls.fields.set(fieldName, { type: initType, isConst: member.isConst, token: member.name });
+                cls.fields.set(fieldName, { type: initType, isConst: member.isConst, token: member.name, doc: member.docComment });
+                this.recordHover(member.name, "field", `${member.isConst ? "const" : "let"} ${cls.name}.${fieldName}: ${typeToString(initType)}`, member.docComment);
               }
             });
           }
@@ -645,6 +710,7 @@ export class TypeChecker {
         if (!this.scope.define(param.name.lexeme, { type: paramTypes[i], isConst: true })) {
           throw new TypeCheckError(`Duplicate parameter '${param.name.lexeme}'.`, param.name);
         }
+        this.recordHover(param.name, "parameter", `${param.name.lexeme}: ${typeToString(paramTypes[i])}`);
       });
 
       bodyType = this.checkExpr(stmt.body, declaredReturn);
@@ -984,6 +1050,8 @@ export class TypeChecker {
         if (src.kind !== "Map") {
           throw new TypeCheckError(`'Map()' expects a Map argument, got '${typeToString(src)}'.`, expr.token);
         }
+        const info = COLLECTION_CONSTRUCTOR_DOCS.get(name);
+        if (info) this.recordHover(expr.object.token, "type", info.signature, info.doc);
         return src;
       }
       throw new TypeCheckError(`'Map()' takes at most 1 argument, got ${expr.args.length}.`, expr.token);
@@ -1016,6 +1084,8 @@ export class TypeChecker {
           );
         }
 
+        const info = COLLECTION_CONSTRUCTOR_DOCS.get(name);
+        if (info) this.recordHover(expr.object.token, "type", info.signature, info.doc);
         return this.makeUnaryCollection(name, elemType);
       }
 
@@ -1168,6 +1238,16 @@ export class TypeChecker {
       }
 
       case "Identifier": {
+        if (this.completionProbe && expr.name === this.completionProbe) {
+          this.probeResult = {
+            kind: "identifier",
+            symbols: this.snapshotVisibleSymbols(),
+            inClass: Boolean(this.currentClass),
+            hasSuper: Boolean(this.currentClass?.parent),
+            inMethod: Boolean(this.currentMethodName),
+          };
+          return Types.Any;
+        }
         const entry = this.scope.lookup(expr.name);
         if (!entry) {
           throw new TypeCheckError(`Undefined identifier '${expr.name}'.`, expr.token);
@@ -1181,10 +1261,19 @@ export class TypeChecker {
             );
           }
           this.resolvedNames.set(expr, chosen.mangledName);
+          this.recordHover(expr.token, "function", this.formatOverloadSig(expr.name, chosen), chosen.doc);
           return chosen.hasParens
             ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, hasParens: true }
             : chosen.returnType;
         }
+        this.recordHover(
+          expr.token,
+          entry.type.kind === "Function" ? "function" : entry.isConst ? "const" : "variable",
+          entry.type.kind === "Function"
+            ? `func ${expr.name}: ${typeToString(entry.type)}`
+            : `${entry.isConst ? "const" : "let"} ${expr.name}: ${typeToString(entry.type)}`,
+          entry.doc
+        );
         if (entry.type.kind === "Function" && entry.type.hasParens === false) {
           return entry.type.returnType;
         }
@@ -1195,10 +1284,17 @@ export class TypeChecker {
         if (!this.currentClass) {
           throw new TypeCheckError("'this' can only be used inside a class method.", expr.token);
         }
+        this.recordHover(expr.token, "class", `this: ${this.currentClass.name}`, this.currentClass.doc);
         return { kind: "Class", name: this.currentClass.name };
       }
 
       case "SuperAccess": {
+        if (this.completionProbe && expr.name.lexeme === this.completionProbe) {
+          if (this.currentClass?.parent) {
+            this.probeResult = { kind: "super", parentClass: this.currentClass.parent };
+          }
+          return Types.Any;
+        }
         if (!this.currentClass || !this.currentMethodName) {
           throw new TypeCheckError("'super' can only be used inside a class method.", expr.token);
         }
@@ -1238,6 +1334,12 @@ export class TypeChecker {
           );
         }
         this.resolvedNames.set(expr, chosen.mangledName);
+        this.recordHover(
+          expr.name,
+          "method",
+          this.formatOverloadSig(`${this.currentClass.parent}.${prop}`, chosen),
+          chosen.doc
+        );
         return chosen.hasParens
           ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, hasParens: true }
           : chosen.returnType;
@@ -1259,12 +1361,15 @@ export class TypeChecker {
         ) {
           const clsName = expr.object.name;
           const initOverloads = this.lookupInitOverloads(clsName);
+          const clsInfo = this.classes.get(clsName)!;
           if (initOverloads.length === 0) {
             this.checkCallArgs(expr.args, [], clsName, expr.token);
             this.resolvedNames.set(expr, "");
+            this.recordHover(expr.object.token, "class", `class ${clsName}()`, clsInfo.doc);
           } else {
             const chosen = this.resolveOverload(initOverloads, expr.args, clsName, expr.token);
             this.resolvedNames.set(expr, chosen.mangledName);
+            this.recordHover(expr.object.token, "class", this.formatOverloadSig(clsName, chosen, "class "), chosen.doc ?? clsInfo.doc);
           }
           return { kind: "Class", name: clsName };
         }
@@ -1282,6 +1387,7 @@ export class TypeChecker {
                 );
               }
               this.resolvedNames.set(expr.object, chosen.mangledName);
+              this.recordHover(expr.object.token, "function", this.formatOverloadSig(expr.object.name, chosen), chosen.doc);
               return chosen.returnType;
             }
           }
@@ -1307,6 +1413,7 @@ export class TypeChecker {
                 );
               }
               this.resolvedNames.set(expr.object, chosen.mangledName);
+              this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
               return chosen.returnType;
             }
           }
@@ -1357,6 +1464,7 @@ export class TypeChecker {
               );
             }
             this.resolvedNames.set(expr.object, chosen.mangledName);
+            this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${this.currentClass.parent}.${prop}`, chosen), chosen.doc);
             return chosen.returnType;
           }
           const callee = this.checkExpr(expr.object);
@@ -1391,6 +1499,7 @@ export class TypeChecker {
               expr.token
             );
           }
+          this.recordHover(expr.target.token, "variable", `let ${expr.target.name}: ${typeToString(entry.type)}`, entry.doc);
           return valueType;
         }
 
@@ -1431,6 +1540,7 @@ export class TypeChecker {
               expr.token
             );
           }
+          this.recordHover(expr.target.name, "field", `let ${objType.name}.${prop}: ${typeToString(field.type)}`, field.doc);
           return valueType;
         }
         throw new TypeCheckError(`Assignment to '${expr.target.kind}' is not implemented yet.`, expr.token);
@@ -1647,6 +1757,7 @@ export class TypeChecker {
         try {
           if (expr.identifier.type !== TokenType.UNDERLINE) {
             this.scope.define(expr.identifier.lexeme, { type: elemType, isConst: true });
+            this.recordHover(expr.identifier, "variable", `const ${expr.identifier.lexeme}: ${typeToString(elemType)}`);
           }
           this.checkExpr(expr.block);
         } finally {
@@ -1818,12 +1929,29 @@ export class TypeChecker {
           break;
 
         case TokenType.IDENT:
+          if (this.completionProbe && node.name.lexeme === this.completionProbe) {
+            this.probeResult = { kind: "type", allowVoid };
+            return Types.Any;
+          }
           if (!this.classes.has(node.name.lexeme)) throw new TypeCheckError(`Unknown type '${node.name.lexeme}'.`, node.name);
+          const cls = this.classes.get(node.name.lexeme)!;
+          this.recordHover(
+            node.name,
+            "class",
+            `class ${cls.name}${cls.parent ? ` inherits ${cls.parent}` : ""}`,
+            cls.doc
+          );
           base = { kind: "Class", name: node.name.lexeme };
           break;
 
         default:
           throw new TypeCheckError(`Unknown type '${node.name.lexeme}'.`, node.name);
+      }
+      if (node.name.type !== TokenType.IDENT) {
+        const typeDoc = BUILTIN_TYPE_DOCS.get(node.name.lexeme);
+        if (typeDoc) {
+          this.recordHover(node.name, "type", `type ${typeToString(base)}`, typeDoc);
+        }
       }
     }
 
@@ -2058,10 +2186,17 @@ export class TypeChecker {
     expected?: Type
   ): Type {
     const prop = expr.name.lexeme;
+    if (this.completionProbe && prop === this.completionProbe) {
+      this.probeResult = { kind: "member", objType };
+      return Types.Any;
+    }
 
     if (objType.kind === "Class") {
       const field = this.lookupField(objType.name, prop);
-      if (field) return field.type;
+      if (field) {
+        this.recordHover(expr.name, "field", `${field.isConst ? "const" : "let"} ${objType.name}.${prop}:${typeToString(field.type)}`, field.doc);
+        return field.type;
+      }
 
       const methods = this.lookupMethods(objType.name, prop);
       if (methods.length > 0) {
@@ -2073,20 +2208,112 @@ export class TypeChecker {
           );
         }
         this.resolvedNames.set(expr, chosen.mangledName);
+        this.recordHover(expr.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
         return chosen.hasParens
           ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, hasParens: true }
           : chosen.returnType;
       }
 
-      const classBuiltin = lookupBuiltinMember(objType, prop);
-      if (classBuiltin) return classBuiltin;
+      const classBuiltinInfo = lookupBuiltinMemberInfo(objType, prop);
+      if (classBuiltinInfo) {
+        this.recordHover(
+          expr.name,
+          classBuiltinInfo.type.kind === "Function" ? "method" : "property",
+          `${typeToString(objType)}.${prop}: ${typeToString(classBuiltinInfo.type)}`,
+          classBuiltinInfo.doc
+
+        )
+        return classBuiltinInfo.type;
+      }
 
       throw new TypeCheckError(`Class '${objType.name}' has no field or method '${prop}'.`, expr.name);
     }
 
-    const builtin = lookupBuiltinMember(objType, prop);
-    if (builtin) return builtin;
+    const builtinInfo = lookupBuiltinMemberInfo(objType, prop);
+    if (builtinInfo) {
+      this.recordHover(
+        expr.name,
+        builtinInfo.type.kind === "Function" ? "method" : "property",
+        `${typeToString(objType)}.${prop}: ${typeToString(builtinInfo.type)}`,
+        builtinInfo.doc
+      );
+      return builtinInfo.type;
+    }
 
     throw new TypeCheckError(`Type '${typeToString(objType)}' has no property or method '${prop}'.`, expr.name);
+  }
+
+  public getClasses(): ReadonlyMap<string, ClassInfo> {
+    return this.classes;
+  }
+
+  public getTopLevelSymbols(): ReadonlyMap<string, SymbolEntry> {
+    return new Map(this.scope.entries());
+  }
+
+  public getClassFields(className: string): Map<string, FieldInfo> {
+    const result = new Map<string, FieldInfo>();
+    let curr: string | undefined = className;
+    while (curr) {
+      const cls = this.classes.get(curr);
+      if (cls) {
+        for (const [name, info] of cls.fields) {
+          if (!result.has(name)) result.set(name, info);
+        }
+      }
+      curr = cls?.parent;
+    }
+    return result;
+  }
+
+  public getClassMethods(className: string): Map<string, MethodInfo[]> {
+    const result = new Map<string, MethodInfo[]>();
+    let curr: string | undefined = className;
+    while (curr) {
+      const cls = this.classes.get(curr);
+      if (cls) {
+        for (const [name, overloads] of cls.methods) {
+          const list = result.get(name) ?? [];
+          for (const m of overloads) {
+            if (!list.some((existing) => paramsEqual(existing.params, m.params))) {
+              list.push(m);
+            }
+          }
+          result.set(name, list);
+        }
+      }
+      curr = cls?.parent;
+    }
+    return result;
+  }
+
+  private snapshotVisibleSymbols(): Map<string, SymbolEntry> {
+    const result = new Map<string, SymbolEntry>();
+    let curr: Scope | undefined = this.scope;
+    while (curr) {
+      for (const [name, entry] of curr.entries()) {
+        if (!result.has(name)) result.set(name, entry);
+      }
+      curr = curr.parent;
+    }
+    return result;
+  }
+
+  private formatOverloadSig(name: string, ov: FuncOverload, prefix = "func "): string {
+    const params = ov.hasParens ? `(${ov.params.map(typeToString).join(", ")})` : "";
+    const ret = ov.returnType ? `: ${typeToString(ov.returnType)}` : "";
+    return `${prefix}${name}${params}${ret}`;
+  }
+
+  private recordHover(token: Token, kind: SymbolKind, signature: string, doc?: string): void {
+    if (!this.collectIntelliSense) return;
+    this.hoverEntries.push({
+      line: token.line,
+      column: token.column,
+      length: Math.max(1, token.lexeme.length),
+      kind,
+      signature,
+      ...(doc ? { doc } : {}),
+    });
   }
 }

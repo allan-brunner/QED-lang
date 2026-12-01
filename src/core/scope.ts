@@ -5,12 +5,14 @@ export interface FuncOverload {
   returnType?: Type;
   readonly hasParens: boolean;
   readonly mangledName: string;
+  readonly doc?: string;
 }
 
 export interface SymbolEntry {
   readonly type: Type;
   readonly isConst: boolean;
   readonly overloads?: FuncOverload[];
+  readonly doc?: string;
 }
 
 export class Scope {

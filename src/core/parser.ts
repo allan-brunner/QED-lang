@@ -269,6 +269,7 @@ export class Parser {
   }
 
   private parseVarDecl(isConst: boolean): Stmt {
+    const docComment = this.previous().docComment;
     const keyword = isConst ? "const" : "let";
     const name = this.consume(TokenType.IDENT, `Expected identifier after '${keyword}'.`);
 
@@ -281,7 +282,7 @@ export class Parser {
     const initializer = this.parseExpression();
     this.consume(TokenType.SEMICOLON, "Expected ';' after variable declaration.");
 
-    return { kind: "VarDecl", isConst, name, typeAnnotation, initializer };
+    return { kind: "VarDecl", docComment, isConst, name, typeAnnotation, initializer };
   }
 
   private matchPrimitiveTypeToken(): boolean {

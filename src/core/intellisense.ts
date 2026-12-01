@@ -1,0 +1,546 @@
+import {
+  BUILTIN_MODULE_DOCS,
+  BUILTIN_TYPE_DOCS,
+  COLLECTION_CONSTRUCTOR_DOCS,
+  getBuiltinMembers,
+} from "./builtins.js";
+import { tokenize } from "./lexer.js";
+import { Parser } from "./parser.js";
+import { FuncOverload, SymbolEntry } from "./scope.js";
+import {
+  CompletionProbe,
+  HoverEntry,
+  ModuleLoader,
+  SymbolKind,
+  TypeChecker,
+} from "./typechecker.js";
+import { Type, typeToString } from "./types.js";
+
+const PROBE_IDENT = "__qed_complete__";
+
+const KEYWORD_DOCS: ReadonlyArray<readonly [string, string]> = [
+  ["let", "Declares a mutable variable or class field."],
+  ["const", "Declares an immutable constant or class field."],
+  ["func", "Declares a function or class method."],
+  ["class", "Declares a class type."],
+  ["inherits", "Specifies a superclass in a class declaration."],
+  ["import", "Imports a built-in module (`\"io\"`, `\"math\"`, `\"linalg\"`) or local `.qed` file."],
+  ["if", "Conditional expression (`if cond { ... } else { ... }`)."],
+  ["else", "Fallback branch for an `if` expression."],
+  ["while", "Loop expression; returns `T?` when exiting with `break <value>`."],
+  ["for", "Iterates over any collection, vector, matrix (rows), map (keys), or string."],
+  ["in", "Membership check (`x in xs`) or `for` loop binder (`for x in xs`)."],
+  ["match", "Pattern-matching expression (`match x { 1 => ..., _ => ... }`)."],
+  ["return", "Returns a value from the enclosing function."],
+  ["break", "Exits the enclosing loop, optionally yielding a value (`break v;`)."],
+  ["continue", "Skips to the next iteration of the enclosing loop."],
+  ["true", "Boolean true literal."],
+  ["false", "Boolean false literal."],
+  ["None", "Empty optional value."],
+  ["cross", "3D vector cross product (`u cross v`)."],
+  ["union", "Set union (`a union b`)."],
+  ["inter", "Set intersection (`a inter b`)."],
+  ["div", "Truncating integer division (`7 div 2 == 3`)."],
+  ["to", "Inclusive range bound (`[1 to 5]`)."],
+  ["until", "Exclusive range bound (`[0 until 5]`)."],
+  ["by", "Range step size (`[0 to 10 by 2]`)."],
+];
+
+export interface IntelliSenseOptions {
+  readonly file?: string;
+  readonly moduleLoader?: ModuleLoader;
+  readonly availableFiles?: readonly string[];
+}
+
+export interface HoverResult extends HoverEntry { }
+
+export interface CompletionItem {
+  readonly label: string;
+  readonly kind: SymbolKind;
+  readonly detail: string;
+  readonly doc?: string;
+  readonly insertText: string;
+  readonly sortPriority: number;
+}
+
+export interface CompletionResult {
+  readonly items: readonly CompletionItem[];
+  readonly replaceStartCol: number;
+  readonly replaceEndCol: number;
+  readonly triggerKind: "member" | "import" | "type" | "identifier";
+}
+
+function formatOverloadDetail(ov: FuncOverload): string {
+  const params = ov.hasParens ? `(${ov.params.map(typeToString).join(", ")})` : "";
+  const ret = ov.returnType ? `: ${typeToString(ov.returnType)}` : "";
+  return `${params}${ret}`;
+}
+
+function isInsideCommentOrString(beforeCursor: string): boolean {
+  let inString = false;
+  for (let i = 0; i < beforeCursor.length; i++) {
+    const ch = beforeCursor[i];
+    if (inString) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "/" && beforeCursor[i + 1] === "/") {
+      return true;
+    }
+  }
+  return inString;
+}
+
+function unclosedClosers(text: string): string {
+  const stack: string[] = [];
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === "\\") i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "(") stack.push(")");
+    else if (ch === "[") stack.push("]");
+    else if ((ch === ")" || ch === "]") && stack[stack.length - 1] === ch) stack.pop();
+  }
+  return stack.reverse().join("");
+}
+
+function runChecker(
+  source: string,
+  options: IntelliSenseOptions,
+  extra: { collectIntelliSense?: boolean; completionProbe?: string }
+): TypeChecker | undefined {
+  let tokens;
+  try {
+    tokens = tokenize(source);
+  } catch {
+    return undefined;
+  }
+  const parsed = new Parser(tokens).parseProgram();
+  const checker = new TypeChecker({
+    moduleLoader: options.moduleLoader,
+    collectIntelliSense: extra.collectIntelliSense,
+    completionProbe: extra.completionProbe,
+  });
+  checker.checkProgram(parsed.stmts);
+  return checker;
+}
+
+export function getHover(
+  source: string,
+  line: number,
+  col: number,
+  options: IntelliSenseOptions = {}
+): HoverResult | null {
+  const checker = runChecker(source, options, { collectIntelliSense: true });
+  if (!checker) return null;
+
+  const matches = checker.hoverEntries.filter(
+    (entry) =>
+      entry.line === line &&
+      col >= entry.column &&
+      col < entry.column + entry.length
+  );
+
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => a.length - b.length);
+  return matches[0];
+}
+
+function buildMemberItems(objType: Type, checker: TypeChecker): CompletionItem[] {
+  const items: CompletionItem[] = [];
+  const seen = new Set<string>();
+
+  if (objType.kind === "Class") {
+    for (const [name, field] of checker.getClassFields(objType.name)) {
+      seen.add(name);
+      items.push({
+        label: name,
+        kind: "field",
+        detail: typeToString(field.type),
+        doc: field.doc,
+        insertText: name,
+        sortPriority: 0,
+      });
+    }
+
+    for (const [name, overloads] of checker.getClassMethods(objType.name)) {
+      if (name === "init") continue;
+      seen.add(name);
+      for (const m of overloads) {
+        items.push({
+          label: name,
+          kind: "method",
+          detail: formatOverloadDetail(m),
+          doc: m.doc,
+          insertText: name,
+          sortPriority: 1,
+        });
+      }
+    }
+  }
+
+  for (const builtin of getBuiltinMembers(objType)) {
+    if (seen.has(builtin.name)) continue;
+    items.push({
+      label: builtin.name,
+      kind: builtin.type.kind === "Function" ? "method" : "property",
+      detail: typeToString(builtin.type),
+      doc: builtin.doc,
+      insertText: builtin.name,
+      sortPriority: 2,
+    });
+  }
+
+  return items;
+}
+
+function buildTypeItems(checker: TypeChecker, allowVoid: boolean): CompletionItem[] {
+  const items: CompletionItem[] = [];
+
+  for (const [name, doc] of BUILTIN_TYPE_DOCS) {
+    if (name === "Void" && !allowVoid) continue;
+    if (name === "None") continue;
+    items.push({
+      label: name,
+      kind: "type",
+      detail: "built-in type",
+      doc,
+      insertText: name,
+      sortPriority: 1,
+    });
+  }
+
+  for (const [name, cls] of checker.getClasses()) {
+    items.push({
+      label: name,
+      kind: "class",
+      detail: cls.parent ? `class inherits ${cls.parent}` : "class",
+      doc: cls.doc,
+      insertText: name,
+      sortPriority: 0,
+    });
+  }
+
+  return items;
+}
+
+function buildIdentifierItems(
+  symbols: ReadonlyMap<string, SymbolEntry>,
+  checker: TypeChecker,
+  ctx: { inClass: boolean; hasSuper: boolean; inMethod: boolean }
+): CompletionItem[] {
+  const items: CompletionItem[] = [];
+
+  for (const [name, entry] of symbols) {
+    if (entry.overloads) {
+      for (const ov of entry.overloads) {
+        items.push({
+          label: name,
+          kind: "function",
+          detail: formatOverloadDetail(ov),
+          doc: ov.doc,
+          insertText: name,
+          sortPriority: 0,
+        });
+      }
+    } else {
+      items.push({
+        label: name,
+        kind: entry.type.kind === "Function" ? "function" : entry.isConst ? "const" : "variable",
+        detail: typeToString(entry.type),
+        doc: entry.doc,
+        insertText: name,
+        sortPriority: 0,
+      });
+    }
+  }
+
+  for (const [name, cls] of checker.getClasses()) {
+    items.push({
+      label: name,
+      kind: "class",
+      detail: cls.parent ? `class inherits ${cls.parent}` : "class",
+      doc: cls.doc,
+      insertText: name,
+      sortPriority: 1,
+    });
+  }
+
+  for (const [name, info] of COLLECTION_CONSTRUCTOR_DOCS) {
+    items.push({
+      label: name,
+      kind: "type",
+      detail: info.signature,
+      doc: info.doc,
+      insertText: name,
+      sortPriority: 2,
+    });
+  }
+
+  if (ctx.inClass) {
+    items.push({
+      label: "this",
+      kind: "keyword",
+      detail: "current instance",
+      doc: "Reference to the current class instance.",
+      insertText: "this",
+      sortPriority: 0,
+    });
+  }
+
+  if (ctx.hasSuper && ctx.inMethod) {
+    items.push({
+      label: "super",
+      kind: "keyword",
+      detail: "superclass",
+      doc: "Accesses a method or constructor on the direct superclass.",
+      insertText: "super",
+      sortPriority: 0,
+    });
+  }
+
+  for (const [kw, doc] of KEYWORD_DOCS) {
+    items.push({
+      label: kw,
+      kind: "keyword",
+      detail: "keyword",
+      doc,
+      insertText: kw,
+      sortPriority: 3,
+    });
+  }
+
+  return items;
+}
+
+function filterAndSort(items: readonly CompletionItem[], prefix: string): CompletionItem[] {
+  const lower = prefix.toLowerCase();
+  const filtered = lower
+    ? items.filter((it) => it.label.toLowerCase().includes(lower))
+    : [...items];
+
+  filtered.sort((a, b) => {
+    if (lower) {
+      const aStarts = a.label.toLowerCase().startsWith(lower) ? 0 : 1;
+      const bStarts = b.label.toLowerCase().startsWith(lower) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+    }
+    if (a.sortPriority !== b.sortPriority) return a.sortPriority - b.sortPriority;
+    return a.label.localeCompare(b.label);
+  });
+
+  return filtered;
+}
+
+function buildProbeCandidates(
+  lines: readonly string[],
+  lineIdx: number,
+  beforePrefix: string,
+  afterCursor: string
+): string[] {
+  const splice = (replacementLine: string): string => {
+    const copy = [...lines];
+    copy[lineIdx] = replacementLine;
+    return copy.join("\n");
+  };
+
+  const candidates: string[] = [];
+  const trimmedBefore = beforePrefix.trimEnd();
+  const closers = unclosedClosers(beforePrefix);
+
+  candidates.push(splice(`${beforePrefix}${PROBE_IDENT}${afterCursor}`));
+
+  if (trimmedBefore.endsWith(":") || trimmedBefore.endsWith("->") || trimmedBefore.endsWith("<")) {
+    const angleClose = trimmedBefore.endsWith("<") ? ">" : "";
+    if (/^\s*(let|const)\b/.test(beforePrefix)) {
+      candidates.push(splice(`${beforePrefix}${PROBE_IDENT}${angleClose} = None;`));
+    } else if (/^\s*func\b/.test(beforePrefix)) {
+      candidates.push(splice(`${beforePrefix}${PROBE_IDENT}${angleClose}${closers} {}`));
+    }
+  }
+
+  candidates.push(splice(`${beforePrefix}${PROBE_IDENT}${closers};`));
+
+  if (/^\s*(if|else\s+if|while|for|match)\b/.test(beforePrefix)) {
+    candidates.push(splice(`${beforePrefix}${PROBE_IDENT}${closers} {}`));
+  }
+
+  return candidates;
+}
+
+export function getCompletions(
+  source: string,
+  line: number,
+  col: number,
+  options: IntelliSenseOptions = {}
+): CompletionResult {
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  const lineIdx = Math.max(0, Math.min(lines.length - 1, line - 1));
+  const currentLine = lines[lineIdx] ?? "";
+  const safeCol = Math.max(1, Math.min(currentLine.length + 1, col));
+  const beforeCursor = currentLine.slice(0, safeCol - 1);
+  const afterCursor = currentLine.slice(safeCol - 1);
+
+  const importMatch = beforeCursor.match(/^\s*import\s+"([^"]*)$/);
+  if (importMatch) {
+    const prefix = importMatch[1];
+    const replaceStartCol = safeCol - prefix.length;
+    const items: CompletionItem[] = [];
+
+    for (const [mod, doc] of BUILTIN_MODULE_DOCS) {
+      items.push({
+        label: mod,
+        kind: "module",
+        detail: "built-in module",
+        doc,
+        insertText: mod,
+        sortPriority: 0,
+      });
+    }
+
+    for (const file of options.availableFiles ?? []) {
+      if (file === options.file || !file.endsWith(".qed")) continue;
+      const modName = file.slice(0, -4);
+      items.push({
+        label: modName,
+        kind: "module",
+        detail: file,
+        doc: `Local QED module from tab \`${file}\`.`,
+        insertText: modName,
+        sortPriority: 1,
+      });
+    }
+
+    return {
+      items: filterAndSort(items, prefix),
+      replaceStartCol,
+      replaceEndCol: safeCol,
+      triggerKind: "import",
+    };
+  }
+
+  if (isInsideCommentOrString(beforeCursor)) {
+    return { items: [], replaceStartCol: safeCol, replaceEndCol: safeCol, triggerKind: "identifier" };
+  }
+
+  const identMatch = beforeCursor.match(/[a-zA-Z_\u0370-\u03FF][a-zA-Z0-9_\u0370-\u03FF]*$/);
+  const prefix = identMatch ? identMatch[0] : "";
+  const replaceStartCol = safeCol - prefix.length;
+  const beforePrefix = beforeCursor.slice(0, beforeCursor.length - prefix.length);
+
+  // 2. Run probe candidates through the real TypeChecker
+  const candidates = buildProbeCandidates(lines, lineIdx, beforePrefix, afterCursor);
+  let checker: TypeChecker | undefined;
+  let probe: CompletionProbe | undefined;
+
+  for (const candidate of candidates) {
+    const res = runChecker(candidate, options, { completionProbe: PROBE_IDENT });
+    if (res?.probeResult) {
+      checker = res;
+      probe = res.probeResult;
+      break;
+    }
+  }
+
+  if (checker && probe) {
+    switch (probe.kind) {
+      case "member":
+        return {
+          items: filterAndSort(buildMemberItems(probe.objType, checker), prefix),
+          replaceStartCol,
+          replaceEndCol: safeCol,
+          triggerKind: "member",
+        };
+
+      case "super": {
+        const items: CompletionItem[] = [];
+        for (const [name, overloads] of checker.getClassMethods(probe.parentClass)) {
+          for (const m of overloads) {
+            items.push({
+              label: name,
+              kind: "method",
+              detail: formatOverloadDetail(m),
+              doc: m.doc,
+              insertText: name,
+              sortPriority: name === "init" ? 1 : 0,
+            });
+          }
+        }
+        return {
+          items: filterAndSort(items, prefix),
+          replaceStartCol,
+          replaceEndCol: safeCol,
+          triggerKind: "member",
+        };
+      }
+
+      case "type":
+        return {
+          items: filterAndSort(buildTypeItems(checker, probe.allowVoid), prefix),
+          replaceStartCol,
+          replaceEndCol: safeCol,
+          triggerKind: "type",
+        };
+
+      case "identifier":
+        return {
+          items: filterAndSort(
+            buildIdentifierItems(probe.symbols, checker, {
+              inClass: probe.inClass,
+              hasSuper: probe.hasSuper,
+              inMethod: probe.inMethod,
+            }),
+            prefix
+          ),
+          replaceStartCol,
+          replaceEndCol: safeCol,
+          triggerKind: "identifier",
+        };
+    }
+  }
+
+  const fallbackChecker = runChecker(source, options, {});
+  const fallbackSymbols = fallbackChecker?.getTopLevelSymbols() ?? new Map<string, SymbolEntry>();
+  const trimmedBefore = beforePrefix.trimEnd();
+
+  if (trimmedBefore.endsWith(":") || trimmedBefore.endsWith("->")) {
+    const items = fallbackChecker
+      ? buildTypeItems(fallbackChecker, /^\s*func\b/.test(beforePrefix))
+      : [...BUILTIN_TYPE_DOCS.entries()].map(([name, doc]) => ({
+        label: name,
+        kind: "type" as const,
+        detail: "built-in type",
+        doc,
+        insertText: name,
+        sortPriority: 1,
+      }));
+    return {
+      items: filterAndSort(items, prefix),
+      replaceStartCol,
+      replaceEndCol: safeCol,
+      triggerKind: "type",
+    };
+  }
+
+  return {
+    items: filterAndSort(
+      buildIdentifierItems(fallbackSymbols, fallbackChecker ?? new TypeChecker(), {
+        inClass: false,
+        hasSuper: false,
+        inMethod: false,
+      }),
+      prefix
+    ),
+    replaceStartCol,
+    replaceEndCol: safeCol,
+    triggerKind: "identifier",
+  };
+}

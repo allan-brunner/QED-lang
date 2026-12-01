@@ -1,6 +1,12 @@
 import { SymbolEntry } from "./scope.js";
 import { Type, Types, isNumeric, optionalOf } from "./types.js";
 
+export interface BuiltinMemberInfo {
+  readonly name: string;
+  readonly type: Type;
+  readonly doc: string;
+}
+
 const fn = (params: readonly Type[], returnType: Type): Type => ({
   kind: "Function",
   params,
@@ -8,7 +14,11 @@ const fn = (params: readonly Type[], returnType: Type): Type => ({
   hasParens: true,
 });
 
-const constSym = (type: Type): SymbolEntry => ({ type, isConst: true });
+const constSym = (type: Type, doc?: string): SymbolEntry => ({
+  type,
+  isConst: true,
+  ...(doc ? { doc } : {}),
+});
 
 function defineModule(
   entries: Record<string, SymbolEntry>
@@ -16,248 +26,219 @@ function defineModule(
   return new Map<string, SymbolEntry>(Object.entries(entries));
 }
 
+export const BUILTIN_MODULE_DOCS: ReadonlyMap<string, string> = new Map([
+  ["io", "Standard console input and output (`print`, `println`, `input`)."],
+  ["math", "Mathematical constants (`π`, `e`, `τ`) and real/integer functions."],
+  ["linalg", "Linear algebra constructors (`identity`, `zeros`, `ones`, `zeroVec`)."],
+]);
+
+export const BUILTIN_TYPE_DOCS: ReadonlyMap<string, string> = new Map([
+  ["Int", "32-bit signed integer."],
+  ["BigInt", "Arbitrary-precision signed integer."],
+  ["Float", "32-bit IEEE 754 floating-point number."],
+  ["Double", "64-bit IEEE 754 floating-point number."],
+  ["Complex", "Complex number `a + bi` with 64-bit real and imaginary parts."],
+  ["Boolean", "Logical truth value (`true` or `false`)."],
+  ["String", "Immutable UTF-16 sequence of characters."],
+  ["Void", "Absence of a return value (function return types only)."],
+  ["None", "Empty optional literal value."],
+  ["Vector", "Numeric vector `Vector<T>` (defaults to `Vector<Double>`). Literal: `<1, 2, 3>`."],
+  ["Matrix", "2D numeric matrix `Matrix<T>` (defaults to `Matrix<Double>`). Literal: `<1, 2; 3, 4>`."],
+  ["List", "Ordered dynamic array `List<T>`. Literal: `[1, 2, 3]` or `[1 to 5]`."],
+  ["Set", "Unordered collection of unique elements `Set<T>`. Literal: `{1, 2, 3}`."],
+  ["Map", "Key-value hash table `Map<K, V>`. Literal: `{\"a\": 1}`."],
+  ["Deque", "Double-ended queue `Deque<T>` with O(1) front/back operations."],
+  ["Heap", "Min-heap priority queue `Heap<T>` for orderable element types."],
+]);
+
+export const COLLECTION_CONSTRUCTOR_DOCS: ReadonlyMap<string, { signature: string; doc: string }> = new Map([
+  ["List", { signature: "List(iterable?) -> List<T>", doc: "Creates an empty list or copies elements from an iterable." }],
+  ["Set", { signature: "Set(iterable?) -> Set<T>", doc: "Creates an empty set or deduplicates elements from an iterable." }],
+  ["Map", { signature: "Map(source?) -> Map<K, V>", doc: "Creates an empty map or shallow-copies an existing map." }],
+  ["Deque", { signature: "Deque(iterable?) -> Deque<T>", doc: "Creates a double-ended queue, optionally seeded from an iterable." }],
+  ["Heap", { signature: "Heap(iterable?) -> Heap<T>", doc: "Creates a min-heap priority queue, optionally seeded from an iterable." }],
+]);
+
 export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntry>> =
   new Map<string, ReadonlyMap<string, SymbolEntry>>([
     [
       "math",
       defineModule({
-        π: constSym(Types.Double),
-        pi: constSym(Types.Double),
-        e: constSym(Types.Double),
-        τ: constSym(Types.Double),
-        tau: constSym(Types.Double),
+        π: constSym(Types.Double, "Archimedes' constant π ≈ 3.141592653589793."),
+        pi: constSym(Types.Double, "Archimedes' constant π ≈ 3.141592653589793."),
+        e: constSym(Types.Double, "Euler's number e ≈ 2.718281828459045."),
+        τ: constSym(Types.Double, "Full circle constant τ = 2π ≈ 6.283185307179586."),
+        tau: constSym(Types.Double, "Full circle constant τ = 2π ≈ 6.283185307179586."),
 
-        sin: constSym(fn([Types.Double], Types.Double)),
-        cos: constSym(fn([Types.Double], Types.Double)),
-        tan: constSym(fn([Types.Double], Types.Double)),
-        asin: constSym(fn([Types.Double], Types.Double)),
-        acos: constSym(fn([Types.Double], Types.Double)),
-        atan: constSym(fn([Types.Double], Types.Double)),
-        atan2: constSym(fn([Types.Double, Types.Double], Types.Double)),
-        exp: constSym(fn([Types.Double], Types.Double)),
-        ln: constSym(fn([Types.Double], Types.Double)),
-        log10: constSym(fn([Types.Double], Types.Double)),
+        sin: constSym(fn([Types.Double], Types.Double), "Sine of an angle in radians."),
+        cos: constSym(fn([Types.Double], Types.Double), "Cosine of an angle in radians."),
+        tan: constSym(fn([Types.Double], Types.Double), "Tangent of an angle in radians."),
+        asin: constSym(fn([Types.Double], Types.Double), "Arcsine in radians, returning a value in [-π/2, π/2]."),
+        acos: constSym(fn([Types.Double], Types.Double), "Arccosine in radians, returning a value in [0, π]."),
+        atan: constSym(fn([Types.Double], Types.Double), "Arctangent in radians, returning a value in [-π/2, π/2]."),
+        atan2: constSym(fn([Types.Double, Types.Double], Types.Double), "Angle in radians between the positive x-axis and `(x, y)` using `atan2(y, x)`."),
+        exp: constSym(fn([Types.Double], Types.Double), "Exponential function e^x."),
+        ln: constSym(fn([Types.Double], Types.Double), "Natural logarithm (base e)."),
+        log10: constSym(fn([Types.Double], Types.Double), "Base-10 logarithm."),
 
-        floor: constSym(fn([Types.Double], Types.Int)),
-        ceil: constSym(fn([Types.Double], Types.Int)),
-        round: constSym(fn([Types.Double], Types.Int)),
-        gcd: constSym(fn([Types.Int, Types.Int], Types.Int)),
-        lcm: constSym(fn([Types.Int, Types.Int], Types.Int)),
-        min: constSym(fn([Types.Double, Types.Double], Types.Double)),
-        max: constSym(fn([Types.Double, Types.Double], Types.Double)),
+        floor: constSym(fn([Types.Double], Types.Int), "Largest integer less than or equal to `x`."),
+        ceil: constSym(fn([Types.Double], Types.Int), "Smallest integer greater than or equal to `x`."),
+        round: constSym(fn([Types.Double], Types.Int), "Rounds `x` to the nearest integer."),
+        gcd: constSym(fn([Types.Int, Types.Int], Types.Int), "Greatest common divisor of two integers."),
+        lcm: constSym(fn([Types.Int, Types.Int], Types.Int), "Least common multiple of two integers."),
+        min: constSym(fn([Types.Double, Types.Double], Types.Double), "Smaller of two real numbers."),
+        max: constSym(fn([Types.Double, Types.Double], Types.Double), "Larger of two real numbers."),
       }),
     ],
     [
       "linalg",
       defineModule({
-        identity: constSym(fn([Types.Int], { kind: "Matrix", element: Types.Double })),
-        zeros: constSym(fn([Types.Int, Types.Int], { kind: "Matrix", element: Types.Double })),
-        ones: constSym(fn([Types.Int, Types.Int], { kind: "Matrix", element: Types.Double })),
-        zeroVec: constSym(fn([Types.Int], { kind: "Vector", element: Types.Double })),
+        identity: constSym(fn([Types.Int], { kind: "Matrix", element: Types.Double }), "Creates an `n × n` identity matrix of `Double`s."),
+        zeros: constSym(fn([Types.Int, Types.Int], { kind: "Matrix", element: Types.Double }), "Creates a `rows × cols` matrix filled with `0.0`."),
+        ones: constSym(fn([Types.Int, Types.Int], { kind: "Matrix", element: Types.Double }), "Creates a `rows × cols` matrix filled with `1.0`."),
+        zeroVec: constSym(fn([Types.Int], { kind: "Vector", element: Types.Double }), "Creates a zero vector of length `n`."),
       }),
     ],
     [
       "io",
       defineModule({
-        print: constSym(fn([Types.Any], Types.Void)),
-        println: constSym(fn([Types.Any], Types.Void)),
-        input: constSym(fn([], Types.String)),
+        print: constSym(fn([Types.Any], Types.Void), "Writes any value to stdout without a trailing newline."),
+        println: constSym(fn([Types.Any], Types.Void), "Writes any value to stdout followed by a newline."),
+        input: constSym(fn([], Types.String), "Reads a line of text from standard input."),
       }),
     ],
   ]);
 
-export function lookupBuiltinMember(objType: Type, name: string): Type | undefined {
-  if (
-    name === "toString" &&
-    !(objType.kind === "Primitive" && (objType.name === "Void" || objType.name === "Never"))
-  ) {
-    return Types.String;
-  }
+export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
+  const members: BuiltinMemberInfo[] = [];
 
-  // Optional<T>
   if (objType.kind === "Optional") {
-    switch (name) {
-      case "isNone":
-      case "isSome":
-        return Types.Boolean;
-      case "unwrap":
-        return fn([], objType.inner);
-      case "unwrapOr":
-        return fn([objType.inner], objType.inner);
-    }
-    return undefined;
-  }
-
-  // Numerics
-  if (isNumeric(objType)) {
+    members.push(
+      { name: "isNone", type: Types.Boolean, doc: "True if this optional holds `None`." },
+      { name: "isSome", type: Types.Boolean, doc: "True if this optional holds a value." },
+      { name: "unwrap", type: fn([], objType.inner), doc: "Returns the inner value, or throws a runtime error if `None`." },
+      { name: "unwrapOr", type: fn([objType.inner], objType.inner), doc: "Returns the inner value, or the provided fallback if `None`." }
+    );
+  } else if (isNumeric(objType)) {
     const isComplex = objType.kind === "Primitive" && objType.name === "Complex";
-    switch (name) {
-      case "sqrt": return isComplex ? Types.Complex : Types.Double;
-      case "abs": return isComplex ? Types.Double : objType;
-      case "toInt": return isComplex ? undefined : Types.Int;
-      case "toBigInt": return isComplex ? undefined : Types.BigInt;
-      case "toFloat": return isComplex ? undefined : Types.Float;
-      case "toDouble": return isComplex ? undefined : Types.Double;
-      case "toComplex": return Types.Complex;
+    members.push(
+      { name: "sqrt", type: isComplex ? Types.Complex : Types.Double, doc: "Principal square root." },
+      { name: "abs", type: isComplex ? Types.Double : objType, doc: isComplex ? "Modulus (magnitude) √(re² + im²)." : "Absolute value." }
+    );
+    if (!isComplex) {
+      members.push(
+        { name: "toInt", type: Types.Int, doc: "Truncates to a 32-bit `Int`." },
+        { name: "toBigInt", type: Types.BigInt, doc: "Truncates to a `BigInt`." },
+        { name: "toFloat", type: Types.Float, doc: "Converts to a 32-bit `Float`." },
+        { name: "toDouble", type: Types.Double, doc: "Converts to a 64-bit `Double`." }
+      );
     }
+    members.push({ name: "toComplex", type: Types.Complex, doc: "Converts to a `Complex` number." });
     if (isComplex) {
-      switch (name) {
-        case "re":
-        case "im":
-        case "arg":
-          return Types.Double;
-        case "conj":
-          return Types.Complex;
-      }
+      members.push(
+        { name: "re", type: Types.Double, doc: "Real component of the complex number." },
+        { name: "im", type: Types.Double, doc: "Imaginary component of the complex number." },
+        { name: "arg", type: Types.Double, doc: "Phase angle (argument) in radians." },
+        { name: "conj", type: Types.Complex, doc: "Complex conjugate `re - im·i`." }
+      );
     }
-    return undefined;
-  }
-
-  // String
-  if (objType.kind === "Primitive" && objType.name === "String") {
-    switch (name) {
-      case "length": return Types.Int;
-      case "isEmpty": return Types.Boolean;
-      case "upper":
-      case "lower":
-      case "trim":
-        return Types.String;
-      case "contains":
-      case "startsWith":
-      case "endsWith":
-        return fn([Types.String], Types.Boolean);
-      case "split":
-        return fn([Types.String], { kind: "List", element: Types.String });
-    }
-    return undefined;
-  }
-
-  // Vector<T>
-  if (objType.kind === "Vector") {
+  } else if (objType.kind === "Primitive" && objType.name === "String") {
+    members.push(
+      { name: "length", type: Types.Int, doc: "Number of UTF-16 code units in the string." },
+      { name: "isEmpty", type: Types.Boolean, doc: "True if the string has length 0." },
+      { name: "upper", type: Types.String, doc: "Returns an uppercase copy of the string." },
+      { name: "lower", type: Types.String, doc: "Returns a lowercase copy of the string." },
+      { name: "trim", type: Types.String, doc: "Removes leading and trailing whitespace." },
+      { name: "contains", type: fn([Types.String], Types.Boolean), doc: "Checks whether the substring appears in this string." },
+      { name: "startsWith", type: fn([Types.String], Types.Boolean), doc: "Checks whether the string starts with the given prefix." },
+      { name: "endsWith", type: fn([Types.String], Types.Boolean), doc: "Checks whether the string ends with the given suffix." },
+      { name: "split", type: fn([Types.String], { kind: "List", element: Types.String }), doc: "Splits the string around every occurrence of the separator." }
+    );
+  } else if (objType.kind === "Vector") {
     const isComplex = objType.element.kind === "Primitive" && objType.element.name === "Complex";
-    switch (name) {
-      case "length": return Types.Int;
-      case "norm": return Types.Double;
-      case "sum": return objType.element;
-      case "unit":
-        return { kind: "Vector", element: isComplex ? Types.Complex : Types.Double };
-      case "dot": {
-        const vecTarget: Type = { kind: "Vector", element: isComplex ? Types.Complex : Types.Double };
-        return fn([vecTarget], isComplex ? Types.Complex : Types.Double);
-      }
-    }
-    return undefined;
-  }
-
-  // Matrix<T>
-  if (objType.kind === "Matrix") {
+    const vecTarget: Type = { kind: "Vector", element: isComplex ? Types.Complex : Types.Double };
+    members.push(
+      { name: "length", type: Types.Int, doc: "Number of components in the vector." },
+      { name: "norm", type: Types.Double, doc: "Euclidean (L2) norm `‖v‖`." },
+      { name: "sum", type: objType.element, doc: "Sum of all vector components." },
+      { name: "unit", type: vecTarget, doc: "Normalized unit vector `v / ‖v‖`." },
+      { name: "dot", type: fn([vecTarget], isComplex ? Types.Complex : Types.Double), doc: "Dot product with another vector of equal length." }
+    );
+  } else if (objType.kind === "Matrix") {
     const isComplex = objType.element.kind === "Primitive" && objType.element.name === "Complex";
-    switch (name) {
-      case "rows":
-      case "cols":
-        return Types.Int;
-      case "T":
-      case "transpose":
-        return objType;
-      case "trace":
-      case "det":
-        return objType.element;
-      case "inv":
-        return { kind: "Matrix", element: isComplex ? Types.Complex : Types.Double };
-    }
-    return undefined;
+    members.push(
+      { name: "rows", type: Types.Int, doc: "Number of rows in the matrix." },
+      { name: "cols", type: Types.Int, doc: "Number of columns in the matrix." },
+      { name: "T", type: objType, doc: "Matrix transpose (shorthand for `.transpose`)." },
+      { name: "transpose", type: objType, doc: "Returns the transposed matrix." },
+      { name: "trace", type: objType.element, doc: "Sum of diagonal entries (square matrices only)." },
+      { name: "det", type: objType.element, doc: "Determinant (square matrices only)." },
+      { name: "inv", type: { kind: "Matrix", element: isComplex ? Types.Complex : Types.Double }, doc: "Multiplicative inverse `M⁻¹` (non-singular square matrices only)." }
+    );
+  } else if (objType.kind === "List") {
+    members.push(
+      { name: "length", type: Types.Int, doc: "Number of elements in the list." },
+      { name: "isEmpty", type: Types.Boolean, doc: "True if the list contains no elements." },
+      { name: "first", type: optionalOf(objType.element), doc: "First element as an optional, or `None` if empty." },
+      { name: "last", type: optionalOf(objType.element), doc: "Last element as an optional, or `None` if empty." },
+      { name: "push", type: fn([objType.element], Types.Void), doc: "Appends an element to the end of the list." },
+      { name: "pop", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the last element, or `None` if empty." },
+      { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether the list contains an equal element." },
+      { name: "reverse", type: fn([], objType), doc: "Returns a new list with elements in reverse order." }
+    );
+  } else if (objType.kind === "Set") {
+    members.push(
+      { name: "length", type: Types.Int, doc: "Number of unique elements in the set." },
+      { name: "isEmpty", type: Types.Boolean, doc: "True if the set is empty." },
+      { name: "add", type: fn([objType.element], Types.Void), doc: "Inserts an element into the set." },
+      { name: "remove", type: fn([objType.element], Types.Boolean), doc: "Removes an element and returns `true` if it was present." },
+      { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether the element is in the set." }
+    );
+  } else if (objType.kind === "Deque") {
+    members.push(
+      { name: "length", type: Types.Int, doc: "Number of elements in the deque." },
+      { name: "isEmpty", type: Types.Boolean, doc: "True if the deque is empty." },
+      { name: "front", type: optionalOf(objType.element), doc: "Front element as an optional, or `None` if empty." },
+      { name: "back", type: optionalOf(objType.element), doc: "Back element as an optional, or `None` if empty." },
+      { name: "pushFront", type: fn([objType.element], Types.Void), doc: "Inserts an element at the front." },
+      { name: "pushBack", type: fn([objType.element], Types.Void), doc: "Appends an element at the back." },
+      { name: "popFront", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the front element, or `None` if empty." },
+      { name: "popBack", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the back element, or `None` if empty." },
+      { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether an equal element is in the deque." }
+    );
+  } else if (objType.kind === "Heap") {
+    members.push(
+      { name: "length", type: Types.Int, doc: "Number of elements in the min-heap." },
+      { name: "isEmpty", type: Types.Boolean, doc: "True if the heap is empty." },
+      { name: "peek", type: optionalOf(objType.element), doc: "Smallest element without removing it, or `None` if empty." },
+      { name: "push", type: fn([objType.element], Types.Void), doc: "Inserts an element while maintaining min-heap order." },
+      { name: "pop", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the smallest element, or `None` if empty." },
+      { name: "toList", type: fn([], { kind: "List", element: objType.element }), doc: "Returns all elements in ascending sorted order." }
+    );
+  } else if (objType.kind === "Map") {
+    members.push(
+      { name: "length", type: Types.Int, doc: "Number of key-value entries in the map." },
+      { name: "isEmpty", type: Types.Boolean, doc: "True if the map has no entries." },
+      { name: "keys", type: { kind: "List", element: objType.key }, doc: "List of all keys in insertion order." },
+      { name: "values", type: { kind: "List", element: objType.value }, doc: "List of all values in insertion order." },
+      { name: "get", type: fn([objType.key], optionalOf(objType.value)), doc: "Returns the value for `key` as an optional, or `None`." },
+      { name: "remove", type: fn([objType.key], optionalOf(objType.value)), doc: "Deletes `key` and returns its previous value, or `None`." },
+      { name: "set", type: fn([objType.key, objType.value], Types.Void), doc: "Inserts or updates the value for `key`." },
+      { name: "has", type: fn([objType.key], Types.Boolean), doc: "True if `key` exists in the map." }
+    );
   }
 
-  // List<T>
-  if (objType.kind === "List") {
-    switch (name) {
-      case "length": return Types.Int;
-      case "isEmpty": return Types.Boolean;
-      case "first":
-      case "last":
-        return optionalOf(objType.element);
-      case "push":
-        return fn([objType.element], Types.Void);
-      case "pop":
-        return fn([], optionalOf(objType.element));
-      case "contains":
-        return fn([objType.element], Types.Boolean);
-      case "reverse":
-        return fn([], objType);
-    }
-    return undefined;
+  if (!(objType.kind === "Primitive" && (objType.name === "Void" || objType.name === "Never"))) {
+    members.push({ name: "toString", type: Types.String, doc: "Formats this value as a `String`." });
   }
 
-  // Set<T>
-  if (objType.kind === "Set") {
-    switch (name) {
-      case "length": return Types.Int;
-      case "isEmpty": return Types.Boolean;
-      case "add":
-        return fn([objType.element], Types.Void);
-      case "remove":
-      case "contains":
-        return fn([objType.element], Types.Boolean);
-    }
-    return undefined;
-  }
+  return members;
+}
 
-  // Deque<T>
-  if (objType.kind === "Deque") {
-    switch (name) {
-      case "length": return Types.Int;
-      case "isEmpty": return Types.Boolean;
-      case "front":
-      case "back":
-        return optionalOf(objType.element);
-      case "pushFront":
-      case "pushBack":
-        return fn([objType.element], Types.Void);
-      case "popFront":
-      case "popBack":
-        return fn([], optionalOf(objType.element));
-      case "contains":
-        return fn([objType.element], Types.Boolean);
-    }
-    return undefined;
-  }
+export function lookupBuiltinMemberInfo(objType: Type, name: string): BuiltinMemberInfo | undefined {
+  return getBuiltinMembers(objType).find((m) => m.name === name);
+}
 
-  // Heap<T>
-  if (objType.kind === "Heap") {
-    switch (name) {
-      case "length": return Types.Int;
-      case "isEmpty": return Types.Boolean;
-      case "peek":
-        return optionalOf(objType.element);
-      case "push":
-        return fn([objType.element], Types.Void);
-      case "pop":
-        return fn([], optionalOf(objType.element));
-      case "toList":
-        return fn([], { kind: "List", element: objType.element });
-    }
-    return undefined;
-  }
-
-  // Map<K, V>
-  if (objType.kind === "Map") {
-    switch (name) {
-      case "length": return Types.Int;
-      case "isEmpty": return Types.Boolean;
-      case "keys":
-        return { kind: "List", element: objType.key };
-      case "values":
-        return { kind: "List", element: objType.value };
-      case "get":
-      case "remove":
-        return fn([objType.key], optionalOf(objType.value));
-      case "set":
-        return fn([objType.key, objType.value], Types.Void);
-      case "has":
-        return fn([objType.key], Types.Boolean);
-    }
-    return undefined;
-  }
-
-  return undefined;
+export function lookupBuiltinMember(objType: Type, name: string): Type | undefined {
+  return lookupBuiltinMemberInfo(objType, name)?.type;
 }

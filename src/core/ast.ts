@@ -17,7 +17,7 @@ export type Stmt =
   | { readonly kind: "ContinueStmt"; readonly token: Token }
   | { readonly kind: "BreakStmt"; readonly returned?: Expr; readonly token: Token }
   | { readonly kind: "ReturnStmt"; readonly returned?: Expr; readonly token: Token }
-  | { readonly kind: "VarDecl"; readonly isConst: boolean; readonly name: Token; readonly typeAnnotation?: TypeNode; readonly initializer: Expr; }
+  | { readonly kind: "VarDecl"; readonly docComment?: string; readonly isConst: boolean; readonly name: Token; readonly typeAnnotation?: TypeNode; readonly initializer: Expr; }
   | { readonly kind: "ExprStmt"; readonly expr: Expr; readonly hasSemicolon: boolean }
   ;
 
