@@ -690,6 +690,14 @@ export class Compiler {
         return;
       }
 
+      case "ApproxEqual": {
+        this.compileExpr(expr.left);
+        this.compileExpr(expr.right);
+        this.compileExpr(expr.tolerance);
+        this.chunk.emitOp(OpCode.APPROX_EQ_TOL, locOf(expr.operator));
+        return;
+      }
+
       case "Block": {
         const loc = locOf(expr.token);
         if (expr.statements.length === 0 && !expr.returnExpr) {

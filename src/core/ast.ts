@@ -51,6 +51,7 @@ export type Expr =
   // Operator expressions
   | { readonly kind: "Unary"; readonly operator: Token; readonly operand: Expr }
   | { readonly kind: "Binary"; readonly left: Expr; readonly operator: Token; readonly right: Expr }
+  | { readonly kind: "ApproxEqual"; readonly left: Expr; readonly operator: Token; readonly right: Expr; readonly withinToken: Token; readonly tolerance: Expr }
 
   // Control flow & block expressions
   | { readonly kind: "Block"; readonly statements: readonly Stmt[]; readonly returnExpr?: Expr; readonly unreachable?: readonly Stmt[]; readonly token: Token }

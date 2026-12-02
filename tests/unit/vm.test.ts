@@ -75,6 +75,34 @@ describe("VM & Compiler - arithmetic, io, runtime errors", () => {
     expect(vm.getGlobal("d")).toEqual({ kind: "Boolean", value: true });
   });
 
+  it("supports dynamic tolerance on ~= with 'within' and '±'", () => {
+    const { vm } = runQED(`
+    let eps: Double = 1e-4;
+    let a = 2.0001 ~= 2 within 1e-4;
+    let b = 2.0001 ~= 2 ± 1e-4;
+    let c = 2.001 ~= 2 within eps;
+    let d = 2.00015 ~= 2 within 2 * eps && 10 ~= 11 ± 1;
+    let e = (1 + 2i) ~= (1.01 + 2.01i) within 0.02;
+    let f = <1.0, 2.0> ~= <1.05, 1.96> ± 0.1;
+    let g = <1.0, 0.0; 0.0, 1.0> ~= <1.01, 0.0; 0.0, 0.99> within 0.02;
+  `);
+
+    expect(vm.getGlobal("a")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("b")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("c")).toEqual({ kind: "Boolean", value: false });
+    expect(vm.getGlobal("d")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("e")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("f")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("g")).toEqual({ kind: "Boolean", value: true });
+
+    // Non-real tolerance rejected at compile time
+    expect(analyze(`let bad = 1 ~= 2 within 1i;`).ok).toBe(false);
+    expect(analyze(`let bad = 1 ~= 2 ± "0.1";`).ok).toBe(false);
+
+    // Negative tolerance caught cleanly at runtime
+    expect(() => runQED(`let x = 1 ~= 1 within -0.1;`)).toThrow(/non-negative/);
+  });
+
   it("supports io.println, string properties, reassignment, and disassembly", () => {
     const { output, proto } = runQED(`
       import "io";

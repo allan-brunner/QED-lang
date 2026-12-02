@@ -962,29 +962,40 @@ export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QV
   throw new RuntimeError(`Operator '${OpCode[op]}' not supported for '${a.kind}' and '${b.kind}'.`, loc);
 }
 
-function approxScalarEqual(a: NumericValue, b: NumericValue): boolean {
+function approxScalarEqual(a: NumericValue, b: NumericValue, eps = APPROX_EPSILON): boolean {
+  if (a.kind === "BigInt" && b.kind === "BigInt") {
+    const diff = a.value >= b.value ? a.value - b.value : b.value - a.value;
+    return Number(diff) <= eps;
+  }
   const ca = asComplex(a);
   const cb = asComplex(b);
-  return Math.hypot(ca.re - cb.re, ca.im - cb.im) <= APPROX_EPSILON;
+  return Math.hypot(ca.re - cb.re, ca.im - cb.im) <= eps;
+}
+
+export function execApproxEqual(a: QValue, b: QValue, tol: number, loc: SourceLoc): boolean {
+  if (Number.isNaN(tol) || tol < 0) {
+    throw new RuntimeError(`Tolerance for '~=' must be non-negative, got ${tol}.`, loc);
+  }
+  if (isNumVal(a) && isNumVal(b)) return approxScalarEqual(a, b, tol);
+  if (a.kind === "Vector" && b.kind === "Vector") {
+    return (
+      a.data.length === b.data.length &&
+      a.data.every((x, i) => approxScalarEqual(x as NumericValue, b.data[i] as NumericValue, tol))
+    );
+  }
+  if (a.kind === "Matrix" && b.kind === "Matrix") {
+    return (
+      a.rows === b.rows &&
+      a.cols === b.cols &&
+      a.data.every((x, i) => approxScalarEqual(x as NumericValue, b.data[i] as NumericValue, tol))
+    );
+  }
+  throw new RuntimeError(`Cannot apply '~=' to '${a.kind}' and '${b.kind}'.`, loc);
 }
 
 export function execCompare(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): boolean {
   if (op === OpCode.APPROX_EQ) {
-    if (isNumVal(a) && isNumVal(b)) return approxScalarEqual(a, b);
-    if (a.kind === "Vector" && b.kind === "Vector") {
-      return (
-        a.data.length === b.data.length &&
-        a.data.every((x, i) => approxScalarEqual(x as NumericValue, b.data[i] as NumericValue))
-      );
-    }
-    if (a.kind === "Matrix" && b.kind === "Matrix") {
-      return (
-        a.rows === b.rows &&
-        a.cols === b.cols &&
-        a.data.every((x, i) => approxScalarEqual(x as NumericValue, b.data[i] as NumericValue))
-      );
-    }
-    throw new RuntimeError(`Cannot apply '~=' to '${a.kind}' and '${b.kind}'.`, loc);
+    return execApproxEqual(a, b, APPROX_EPSILON, loc);
   }
 
   if (op === OpCode.EQ) return valuesEqual(a, b);

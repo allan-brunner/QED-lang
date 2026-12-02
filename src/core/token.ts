@@ -53,6 +53,7 @@ export enum TokenType {
   INTER = "INTER",                 // inter
   UNION = "UNION",                 // union
   IN = "IN",                       // in
+  WITHIN = "WITHIN",               // within, ±
 
   // Declaration & control-flow keywords
   IMPORT = "IMPORT",
@@ -120,6 +121,7 @@ export const KEYWORDS: ReadonlyMap<string, TokenType> = new Map<string, TokenTyp
   inter: TokenType.INTER,
   union: TokenType.UNION,
   in: TokenType.IN,
+  within: TokenType.WITHIN,
 
   // Keywords
   import: TokenType.IMPORT,

@@ -1571,6 +1571,19 @@ export class TypeChecker {
         return this.checkBinary(expr.operator, left, right);
       }
 
+      case "ApproxEqual": {
+        const left = this.checkExpr(expr.left);
+        const right = this.checkExpr(expr.right);
+        const tol = this.checkExpr(expr.tolerance);
+        if (!isOrderedNumeric(tol)) {
+          throw new TypeCheckError(
+            `Tolerance for '~=' must be a real numeric type, got '${typeToString(tol)}'.`,
+            expr.withinToken
+          );
+        }
+        return this.checkBinary(expr.operator, left, right);
+      }
+
       case "Unary": {
         const operand = this.checkExpr(expr.operand);
         switch (expr.operator.type) {

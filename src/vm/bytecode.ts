@@ -59,6 +59,7 @@ export enum OpCode {
   EQ,                 // []                    pop b, a -> push a == b
   NEQ,                // []                    pop b, a -> push a != b
   APPROX_EQ,          // []                    pop b, a -> push a ~= b
+  APPROX_EQ_TOL,      // []                    pop tol, b, a -> push |a - b| <= tol
   LT,                 // []                    pop b, a -> push a < b
   LE,                 // []                    pop b, a -> push a <= b
   GT,                 // []                    pop b, a -> push a > b
@@ -161,6 +162,7 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.EQ]: { name: "EQ", operands: "none" },
   [OpCode.NEQ]: { name: "NEQ", operands: "none" },
   [OpCode.APPROX_EQ]: { name: "APPROX_EQ", operands: "none" },
+  [OpCode.APPROX_EQ_TOL]: { name: "APPROX_EQ_TOL", operands: "none" },
   [OpCode.LT]: { name: "LT", operands: "none" },
   [OpCode.LE]: { name: "LE", operands: "none" },
   [OpCode.GT]: { name: "GT", operands: "none" },

@@ -108,6 +108,8 @@ function scan(state: LexerState): TailCall<Token[]> {
       return tailCall(() => scan(emit(state, TokenType.BACKSLASH, "\\")));
     case "^":
       return tailCall(() => scan(emit(state, TokenType.CARET, "^")));
+    case "±":
+      return tailCall(() => scan(emit(state, TokenType.WITHIN, "±")));
 
     // Multi-characters
     case "-":
