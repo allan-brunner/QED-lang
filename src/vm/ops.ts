@@ -164,6 +164,38 @@ export function castNumeric(v: QValue, tag: NumericTag, loc: SourceLoc): QValue 
   }
 }
 
+export function cloneValue(v: QValue): QValue {
+  switch (v.kind) {
+    case "List":
+      return { kind: "List", elements: v.elements.map(cloneValue) };
+    case "Deque":
+      return { kind: "Deque", elements: v.elements.map(cloneValue) };
+    case "Heap":
+      return { kind: "Heap", elements: v.elements.map(cloneValue) };
+    case "Set": {
+      const elements = new Map<string, QValue>();
+      for (const [k, item] of v.elements) elements.set(k, cloneValue(item));
+      return { kind: "Set", elements };
+    }
+    case "Map": {
+      const entries = new Map<string, { key: QValue; value: QValue }>();
+      for (const [k, entry] of v.entries) {
+        entries.set(k, {
+          key: cloneValue(entry.key),
+          value: cloneValue(entry.value),
+        });
+      }
+      return { kind: "Map", entries };
+    }
+    case "Vector":
+      return { kind: "Vector", data: [...v.data], elemKind: v.elemKind };
+    case "Matrix":
+      return { kind: "Matrix", rows: v.rows, cols: v.cols, data: [...v.data] };
+    default:
+      return v;
+  }
+}
+
 export function valueToString(v: QValue, seen = new Set<QValue>()): string {
   switch (v.kind) {
     case "Int":
@@ -1001,21 +1033,22 @@ export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QV
   // Set algebra
   if (a.kind === "Set" && b.kind === "Set") {
     if (op === OpCode.UNION) {
-      const elements = new Map(a.elements);
-      for (const [k, v] of b.elements) elements.set(k, v);
+      const elements = new Map<string, QValue>();
+      for (const [k, v] of a.elements) elements.set(k, cloneValue(v));
+      for (const [k, v] of b.elements) elements.set(k, cloneValue(v));
       return { kind: "Set", elements };
     }
     if (op === OpCode.INTER) {
       const elements = new Map<string, QValue>();
       for (const [k, v] of a.elements) {
-        if (b.elements.has(k)) elements.set(k, v);
+        if (b.elements.has(k)) elements.set(k, cloneValue(v));
       }
       return { kind: "Set", elements };
     }
     if (op === OpCode.SET_DIFF) {
       const elements = new Map<string, QValue>();
       for (const [k, v] of a.elements) {
-        if (!b.elements.has(k)) elements.set(k, v);
+        if (!b.elements.has(k)) elements.set(k, cloneValue(v));
       }
       return { kind: "Set", elements };
     }

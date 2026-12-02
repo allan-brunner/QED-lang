@@ -490,6 +490,63 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
     expect(vm.getGlobal("sub")).toEqual({ kind: "String", value: "ell" });
   });
 
+  it("enforces value semantics across collections, vectors, matrices, nesting, and calls", () => {
+    const { vm, output } = runQED(`
+    import "io";
+
+    const a: List<Int> = [1 to 5];
+    const b = a;
+    b.push(10);
+    println(a);
+    println(b);
+
+    // Vectors & Matrices
+    let v1 = <1, 2>;
+    let v2 = v1;
+    v2[0] = 99;
+
+    let M1 = <1, 2; 3, 4>;
+    let M2 = M1;
+    M2[0, 0] = 99;
+
+    // Nested containers: independent copies + in-place subscript mutation
+    let row = [1, 2];
+    let grid = [row, row];
+    grid[0].push(3);
+    grid[1][0] = 42;
+    let extracted = grid[0];
+    extracted.push(999);
+
+    // Pass-by-value into functions
+    func mutateLocal(xs: List<Int>): Void {
+      xs.push(777);
+    }
+    mutateLocal(row);
+
+    // Return-by-value from class methods
+    class Box {
+      let items: List<Int> = [10, 20];
+      func getItems(): List<Int> => this.items;
+    }
+    let box = Box();
+    box.getItems().push(30);
+    let boxLen = box.items.length;
+  `);
+
+    expect(output.join("")).toBe("[1, 2, 3, 4, 5]\n[1, 2, 3, 4, 5, 10]\n");
+    expect(vm.getGlobal("v1")).toMatchObject({ kind: "Vector", data: [{ kind: "Int", value: 1 }, { kind: "Int", value: 2 }] });
+    expect(vm.getGlobal("M1")).toMatchObject({ kind: "Matrix", data: [{ kind: "Int", value: 1 }, { kind: "Int", value: 2 }, { kind: "Int", value: 3 }, { kind: "Int", value: 4 }] });
+    expect(vm.getGlobal("row")).toMatchObject({ kind: "List", elements: [{ kind: "Int", value: 1 }, { kind: "Int", value: 2 }] });
+    expect(vm.getGlobal("grid")).toMatchObject({
+      kind: "List",
+      elements: [
+        { kind: "List", elements: [{ kind: "Int", value: 1 }, { kind: "Int", value: 2 }, { kind: "Int", value: 3 }] },
+        { kind: "List", elements: [{ kind: "Int", value: 42 }, { kind: "Int", value: 2 }] },
+      ],
+    });
+    expect(vm.getGlobal("boxLen")).toEqual({ kind: "Int", value: 2 });
+  });
+
   it("supports no-newline print, .toString on all types, and implicit string printing", () => {
     const { output, vm } = runQED(`
     import "io";

@@ -66,7 +66,7 @@ function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: bo
   if (!analysis.ok) {
     for (const d of analysis.diagnostics) {
       const target = d.file ?? displayName;
-      console.error(`[${d.phase}] ${target}:${d.line}:${d.column} â€” ${d.message}`);
+      console.error(`[${d.phase}] ${target}:${d.line}:${d.column} - ${d.message}`);
     }
     process.exit(1);
   }
@@ -89,7 +89,7 @@ function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: bo
   } catch (err) {
     if (err instanceof RuntimeError) {
       const d = err.toDiagnostic(displayName);
-      console.error(`[runtime] ${displayName}:${d.line}:${d.column} â€” ${d.message}`);
+      console.error(`[runtime] ${displayName}:${d.line}:${d.column} - ${d.message}`);
       process.exit(1);
     }
     throw err;
@@ -128,7 +128,7 @@ function startRepl(initialDisasm: boolean): void {
     } catch (err) {
       if (err instanceof QEDError) {
         const d = err.toDiagnostic(label);
-        console.error(`[${d.phase}] ${label}:${d.line}:${d.column} â€” ${d.message}`);
+        console.error(`[${d.phase}] ${label}:${d.line}:${d.column} - ${d.message}`);
         return;
       }
       throw err;
@@ -137,7 +137,7 @@ function startRepl(initialDisasm: boolean): void {
     const parsed = new Parser(tokens).parseProgram();
     if (parsed.diagnostics.length > 0) {
       for (const d of parsed.diagnostics) {
-        console.error(`[${d.phase}] ${label}:${d.line}:${d.column} â€” ${d.message}`);
+        console.error(`[${d.phase}] ${label}:${d.line}:${d.column} - ${d.message}`);
       }
       return;
     }
@@ -146,7 +146,7 @@ function startRepl(initialDisasm: boolean): void {
     if (typeDiags.length > 0) {
       for (const d of typeDiags) {
         const file = d.file ?? label;
-        console.error(`[${d.phase}] ${file}:${d.line}:${d.column} â€” ${d.message}`);
+        console.error(`[${d.phase}] ${file}:${d.line}:${d.column} - ${d.message}`);
       }
       return;
     }
@@ -169,7 +169,7 @@ function startRepl(initialDisasm: boolean): void {
     } catch (err) {
       if (err instanceof RuntimeError) {
         const d = err.toDiagnostic(label);
-        console.error(`[runtime] ${label}:${d.line}:${d.column} â€” ${d.message}`);
+        console.error(`[runtime] ${label}:${d.line}:${d.column} - ${d.message}`);
       } else {
         console.error(`Internal error: ${(err as Error).message}`);
       }
