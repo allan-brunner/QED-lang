@@ -1,7 +1,7 @@
 import { Expr, Stmt, TypeNode } from "./ast.js";
 import { Token, TokenType } from "./token.js";
 import { FuncOverload, Scope, SymbolEntry } from "./scope.js";
-import { Type, Types, commonType, isAssignable, isInteger, isNumeric, isOrdered, isOrderedNumeric, mangleFuncName, optionalOf, paramsEqual, promoteInteger, promoteNumeric, typeEquals, typeToString, unwrapOptional } from "./types.js";
+import { Type, Types, commonType, isAssignable, isInteger, isNumeric, isOrdered, isOrderedNumeric, mangleFuncName, optionalOf, paramsEqual, promoteInteger, promoteNumeric, typeEquals, typeToString, unwrapOptional, NumericPrimitiveName, isRepresentationSubtype } from "./types.js";
 import { BUILTIN_MODULES, BUILTIN_MODULE_DOCS, BUILTIN_TYPE_DOCS, COLLECTION_CONSTRUCTOR_DOCS, lookupBuiltinMember, lookupBuiltinMemberInfo } from "./builtins.js";
 import { Diagnostic, QEDError, TypeCheckError } from "./diagnostics.js";
 
@@ -16,6 +16,7 @@ interface ModuleExports {
   readonly modules: Map<string, readonly Stmt[]>;
   readonly exprTypes: Map<Expr, Type>;
   readonly resolvedNames: Map<Stmt | Expr, string>;
+  readonly coercions: Map<Expr, NumericPrimitiveName>;
 }
 
 export interface TypeCheckerOptions {
@@ -62,19 +63,20 @@ export type CompletionProbe =
 
 interface LoopContext {
   readonly expectedValue?: Type;
-  readonly breakTypes: Type[];
+  readonly breaks: Array<{ readonly expr: Expr; readonly type: Type }>;
   hasBareBreak: boolean;
 }
 
 interface FuncContext {
   readonly declaredReturn?: Type;
-  readonly inferredReturns: Type[];
+  readonly inferredReturns: Array<{ readonly expr?: Expr; readonly type: Type }>;
 }
 
-interface FieldInfo {
+export interface FieldInfo {
   readonly type: Type;
   readonly isConst: boolean;
   readonly token: Token;
+  readonly declOrder: number;
   readonly doc?: string;
 }
 
@@ -88,6 +90,16 @@ interface ClassInfo {
   readonly doc?: string;
   readonly fields: Map<string, FieldInfo>;
   readonly methods: Map<string, MethodInfo[]>;
+}
+
+interface InitTracker {
+  readonly scope: Scope;
+  currentIndex: number;
+  readonly varIndex: Map<string, number>;
+  readonly varNameByIndex: Map<number, string>;
+  readonly captures: Map<string, Set<number>>;
+  readonly deps: Map<string, Set<string>>;
+  readonly refSites: Array<{ readonly name: string; readonly display: string; readonly index: number; readonly token: Token }>;
 }
 
 export class TypeChecker {
@@ -117,6 +129,11 @@ export class TypeChecker {
   public readonly hoverEntries: HoverEntry[] = [];
   public probeResult?: CompletionProbe;
 
+  public readonly coercions = new Map<Expr, NumericPrimitiveName>();
+  private readonly initStack: InitTracker[] = [];
+  private readonly enclosingHoisted: Array<{ readonly tracker: InitTracker; readonly key: string }> = [];
+  private initializingFieldOrder?: number;
+
   private capture(fn: () => void): void {
     try {
       fn();
@@ -139,6 +156,7 @@ export class TypeChecker {
 
   public checkProgram(stmts: readonly Stmt[]): Diagnostic[] {
     this.loadedModules.clear();
+    this.coercions.clear();
     this.diagnostics = [];
     this.hoverEntries.length = 0;
     this.probeResult = undefined;
@@ -164,8 +182,16 @@ export class TypeChecker {
       if (stmt.kind === "FuncDecl") this.capture(() => this.hoistFuncSignature(stmt));
       else if (stmt.kind === "ClassDecl") this.capture(() => this.hoistClassMembers(stmt));
     }
-    for (const stmt of stmts) {
-      this.capture(() => this.checkStmt(stmt));
+    const topTracker = this.createInitTracker(this.scope);
+    this.initStack.push(topTracker);
+    try {
+      for (let i = 0; i < stmts.length; i++) {
+        topTracker.currentIndex = i;
+        this.capture(() => this.checkStmt(stmts[i]));
+      }
+      this.validateInitOrder(topTracker);
+    } finally {
+      this.initStack.pop();
     }
 
     for (const stmt of stmts) {
@@ -261,7 +287,7 @@ export class TypeChecker {
 
         const overridden = parentOverloads.find((pm) => paramsEqual(m.params, pm.params));
         if (overridden && m.returnType && overridden.returnType) {
-          if (!isAssignable(m.returnType, overridden.returnType, this.isSubclass)) {
+          if (!isRepresentationSubtype(m.returnType, overridden.returnType, this.isSubclass)) {
             this.diagnostics.push(
               new TypeCheckError(
                 `Override '${cls.name}.${methodName}' returns '${typeToString(m.returnType)}', which is not assignable to superclass return type '${typeToString(overridden.returnType)}'.`,
@@ -337,7 +363,8 @@ export class TypeChecker {
           classes: new Map(child.classes),
           modules: modMap,
           exprTypes: new Map(child.exprTypes),
-          resolvedNames: new Map(child.resolvedNames)
+          resolvedNames: new Map(child.resolvedNames),
+          coercions: new Map(child.coercions)
         };
         if (loadDiags.length === 0 && childDiags.length === 0) {
           this.moduleCache.set(importPath, exports);
@@ -357,6 +384,9 @@ export class TypeChecker {
     }
     for (const [node, mangled] of exports.resolvedNames) {
       this.resolvedNames.set(node, mangled);
+    }
+    for (const [expr, tag] of exports.coercions) {
+      this.coercions.set(expr, tag);
     }
 
     for (const [name, clsInfo] of exports.classes) {
@@ -464,7 +494,8 @@ export class TypeChecker {
   private hoistClassMembers(stmt: Extract<Stmt, { kind: "ClassDecl" }>): void {
     const cls = this.classes.get(stmt.identifier.lexeme)!;
 
-    for (const member of stmt.members) {
+    for (let idx = 0; idx < stmt.members.length; idx++) {
+      const member = stmt.members[idx];
       if (member.kind === "VarDecl" && member.typeAnnotation) {
         const fieldName = member.name.lexeme;
         if (cls.fields.has(fieldName) || cls.methods.has(fieldName)) {
@@ -474,7 +505,8 @@ export class TypeChecker {
           type: this.resolveTypeNode(member.typeAnnotation),
           isConst: member.isConst,
           token: member.name,
-          doc: member.docComment
+          doc: member.docComment,
+          declOrder: idx,
         });
       } else if (member.kind === "FuncDecl") {
         const methodName = member.identifier.lexeme;
@@ -530,6 +562,7 @@ export class TypeChecker {
             stmt.name
           );
         }
+        if (expected) this.recordCoercion(stmt.initializer, initType, expected);
 
         if (!expected && initType.kind === "Primitive" && initType.name === "None") {
           throw new TypeCheckError(
@@ -541,6 +574,11 @@ export class TypeChecker {
         const varType = expected ?? initType;
         if (!this.scope.define(stmt.name.lexeme, { type: varType, isConst: stmt.isConst, doc: stmt.docComment })) {
           throw new TypeCheckError(`Variable '${stmt.name.lexeme}' is already declared in this scope.`, stmt.name);
+        }
+        const activeTracker = this.findTracker(this.scope);
+        if (activeTracker) {
+          activeTracker.varIndex.set(stmt.name.lexeme, activeTracker.currentIndex);
+          activeTracker.varNameByIndex.set(activeTracker.currentIndex, stmt.name.lexeme);
         }
         this.recordHover(
           stmt.name,
@@ -580,7 +618,7 @@ export class TypeChecker {
             stmt.token
           );
         }
-        loop.breakTypes.push(valType);
+        loop.breaks.push({ expr: stmt.returned, type: valType });
         return;
       }
 
@@ -601,8 +639,11 @@ export class TypeChecker {
               stmt.token
             );
           }
+          if (stmt.returned) {
+            this.recordCoercion(stmt.returned, retType, fn.declaredReturn);
+          }
         } else {
-          fn.inferredReturns.push(retType);
+          fn.inferredReturns.push({ expr: stmt.returned, type: retType });
         }
         return;
       }
@@ -621,35 +662,71 @@ export class TypeChecker {
         this.currentClass = cls;
         this.recordHover(stmt.identifier, "class", `class ${cls.name} ${cls.parent ? `inherits ${cls.parent}` : ""}`, cls.doc);
 
+        const topTracker = this.findTracker(this.scope);
+        if (topTracker) {
+          if (cls.parent) {
+            let set = topTracker.deps.get(`class:${cls.name}`);
+            if (!set) {
+              set = new Set();
+              topTracker.deps.set(`class:${cls.name}`, set);
+            }
+            set.add(`class:${cls.parent}`);
+          }
+          this.enclosingHoisted.push({ tracker: topTracker, key: `class:${cls.name}` });
+        }
         try {
-          for (const member of stmt.members) {
+          for (let idx = 0; idx < stmt.members.length; idx++) {
+            const member = stmt.members[idx];
             if (member.kind !== "VarDecl") continue;
             this.capture(() => {
-              if (member.typeAnnotation) {
-                const field = cls.fields.get(member.name.lexeme);
-                if (!field) return;
-                const initType = this.checkExpr(member.initializer, field.type);
-                if (!isAssignable(initType, field.type, this.isSubclass)) {
-                  throw new TypeCheckError(
-                    `Cannot assign '${typeToString(initType)}' to field '${member.name.lexeme}' of type '${typeToString(field.type)}'.`,
-                    member.name
+              const prevFieldOrder = this.initializingFieldOrder;
+              this.initializingFieldOrder = idx;
+              try {
+                if (member.typeAnnotation) {
+                  const field = cls.fields.get(member.name.lexeme);
+                  if (!field) return;
+                  const initType = this.checkExpr(member.initializer, field.type);
+                  if (!isAssignable(initType, field.type, this.isSubclass)) {
+                    throw new TypeCheckError(
+                      `Cannot assign '${typeToString(initType)}' to field '${member.name.lexeme}' of type '${typeToString(field.type)}'.`,
+                      member.name
+                    );
+                  }
+                  this.recordCoercion(member.initializer, initType, field.type);
+                  this.recordHover(
+                    member.name,
+                    "field",
+                    `${member.isConst ? "const" : "let"} ${cls.name}.${member.name.lexeme}: ${typeToString(field.type)}`,
+                    field.doc
+                  );
+                } else {
+                  const fieldName = member.name.lexeme;
+                  if (cls.fields.has(fieldName) || cls.methods.has(fieldName)) {
+                    throw new TypeCheckError(`Duplicate member '${fieldName}' in class '${cls.name}'.`, member.name);
+                  }
+                  const initType = this.checkExpr(member.initializer);
+                  if (initType.kind === "Primitive" && initType.name === "None") {
+                    throw new TypeCheckError(
+                      `Cannot infer type of field '${fieldName}' from 'None'; add an explicit type annotation.`,
+                      member.name
+                    );
+                  }
+                  cls.fields.set(fieldName, {
+                    type: initType,
+                    isConst: member.isConst,
+                    token: member.name,
+                    declOrder: idx,
+                    doc: member.docComment,
+                  });
+                  this.recordHover(
+                    member.name,
+                    "field",
+                    `${member.isConst ? "const" : "let"} ${cls.name}.${fieldName}: ${typeToString(initType)}`,
+                    member.docComment
                   );
                 }
-                this.recordHover(member.name, "field", `${member.isConst ? "const" : "let"} ${cls.name}.${member.name.lexeme}: ${typeToString(field.type)}`, field.doc);
-              } else {
-                const fieldName = member.name.lexeme;
-                if (cls.fields.has(fieldName) || cls.methods.has(fieldName)) {
-                  throw new TypeCheckError(`Duplicate member '${fieldName}' in class '${cls.name}'.`, member.name);
-                }
-                const initType = this.checkExpr(member.initializer);
-                if (initType.kind === "Primitive" && initType.name === "None") {
-                  throw new TypeCheckError(
-                    `Cannot infer type of field '${fieldName}' from 'None'; add an explicit type annotation.`,
-                    member.name
-                  );
-                }
-                cls.fields.set(fieldName, { type: initType, isConst: member.isConst, token: member.name, doc: member.docComment });
-                this.recordHover(member.name, "field", `${member.isConst ? "const" : "let"} ${cls.name}.${fieldName}: ${typeToString(initType)}`, member.docComment);
+              } finally {
+                this.initializingFieldOrder = prevFieldOrder;
               }
             });
           }
@@ -660,6 +737,7 @@ export class TypeChecker {
             }
           }
         } finally {
+          if (topTracker) this.enclosingHoisted.pop();
           this.currentClass = prevClass;
         }
         return;
@@ -719,6 +797,11 @@ export class TypeChecker {
     const fnCtx: FuncContext = { declaredReturn, inferredReturns: [] };
     this.funcStack.push(fnCtx);
 
+    const ownerTracker = !isMethod ? this.findTracker(prevScope) : undefined;
+    if (ownerTracker) {
+      this.enclosingHoisted.push({ tracker: ownerTracker, key: `fn:${mangledName}` });
+    }
+
     let bodyType: Type;
     const prevLoops = this.loopStack;
     this.loopStack = [];
@@ -733,6 +816,7 @@ export class TypeChecker {
       bodyType = this.checkExpr(stmt.body, declaredReturn);
     } finally {
       this.funcStack.pop();
+      if (ownerTracker) this.enclosingHoisted.pop();
       this.scope = prevScope;
       this.loopStack = prevLoops;
       this.currentMethodName = prevMethodName;
@@ -745,27 +829,32 @@ export class TypeChecker {
           stmt.identifier
         );
       }
+      this.recordCoercion(stmt.body, bodyType, declaredReturn);
       return;
     }
 
     const allReturns = [...fnCtx.inferredReturns];
     if (!(bodyType.kind === "Primitive" && bodyType.name === "Never")) {
-      allReturns.push(bodyType);
+      allReturns.push({ expr: stmt.body, type: bodyType });
     }
 
     let inferred: Type = Types.Void;
     if (allReturns.length > 0) {
-      inferred = allReturns[0];
+      inferred = allReturns[0].type;
       for (let i = 1; i < allReturns.length; i++) {
-        const merged = commonType(inferred, allReturns[i], this.isSubclass);
+        const merged = commonType(inferred, allReturns[i].type, this.isSubclass);
         if (!merged) {
           throw new TypeCheckError(
-            `Incompatible return types in function '${name}': '${typeToString(inferred)}' and '${typeToString(allReturns[i])}'.`,
+            `Incompatible return types in function '${name}': '${typeToString(inferred)}' and '${typeToString(allReturns[i].type)}'.`,
             stmt.identifier
           );
         }
         inferred = merged;
       }
+    }
+
+    for (const ret of allReturns) {
+      if (ret.expr) this.recordCoercion(ret.expr, ret.type, inferred);
     }
 
     if (isMethod && this.currentClass) {
@@ -876,7 +965,9 @@ export class TypeChecker {
         const num = promoteNumeric(left, right);
         if (num) return num;
         if (left.kind === "Matrix" && isInteger(right)) {
-          return left;
+          const isComplex =
+            left.element.kind === "Primitive" && left.element.name === "Complex";
+          return { kind: "Matrix", element: isComplex ? Types.Complex : Types.Double };
         }
         return fail();
       }
@@ -991,14 +1082,17 @@ export class TypeChecker {
             token
           );
         }
+        this.recordCoercion(el, elType, expectedElem);
       }
       return expectedElem;
     }
 
     // Inference mode: fold elements with commonType()
     let acc: Type | undefined;
+    let elTypes: Type[] = [];
     for (const el of elements) {
       const elType = this.checkExpr(el);
+      elTypes.push(elType);
       if (!acc) {
         acc = elType;
       } else {
@@ -1011,6 +1105,9 @@ export class TypeChecker {
         }
         acc = merged;
       }
+    }
+    for (let i = 0; i < elements.length; i++) {
+      this.recordCoercion(elements[i], elTypes[i], acc!);
     }
     return acc!;
   }
@@ -1035,6 +1132,7 @@ export class TypeChecker {
           token
         );
       }
+      this.recordCoercion(args[i], argType, expectedParams[i]);
     }
   }
 
@@ -1206,11 +1304,16 @@ export class TypeChecker {
         const expectedVal = target?.kind === "Map" ? target.value : undefined;
 
         let keyType: Type | undefined = expectedKey;
+        let keyTypes: Type[] = [];
         let valType: Type | undefined = expectedVal;
+        let valTypes: Type[] = [];
 
         for (const entry of expr.entries) {
           const k = this.checkExpr(entry.key, expectedKey);
           const v = this.checkExpr(entry.value, expectedVal);
+
+          keyTypes.push(k);
+          valTypes.push(v);
 
           if (expectedKey) {
             if (!isAssignable(k, expectedKey, this.isSubclass)) {
@@ -1253,6 +1356,10 @@ export class TypeChecker {
           }
         }
 
+        for (let i = 0; i < expr.entries.length; i++) {
+          this.recordCoercion(expr.entries[i].key, keyTypes[i], keyType!);
+          this.recordCoercion(expr.entries[i].value, valTypes[i], valType!);
+        }
         return { kind: "Map", key: keyType!, value: valType! };
       }
 
@@ -1267,7 +1374,11 @@ export class TypeChecker {
           };
           return Types.Any;
         }
-        const entry = this.scope.lookup(expr.name);
+        const found = this.scope.lookupWithOwner(expr.name);
+        if (!found) {
+          throw new TypeCheckError(`Undefined identifier '${expr.name}'.`, expr.token);
+        }
+        const { entry, owner } = found;
         if (!entry) {
           throw new TypeCheckError(`Undefined identifier '${expr.name}'.`, expr.token);
         }
@@ -1281,6 +1392,7 @@ export class TypeChecker {
           }
           this.resolvedNames.set(expr, chosen.mangledName);
           this.recordHover(expr.token, "function", this.formatOverloadSig(expr.name, chosen), chosen.doc);
+          this.recordHoistedRef(`fn:${chosen.mangledName}`, expr.name, owner, expr.token);
           return chosen.hasParens
             ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, hasParens: true }
             : chosen.returnType;
@@ -1293,6 +1405,7 @@ export class TypeChecker {
             : `${entry.isConst ? "const" : "let"} ${expr.name}: ${typeToString(entry.type)}`,
           entry.doc
         );
+        this.recordVarRead(expr.name, owner);
         if (entry.type.kind === "Function" && entry.type.hasParens === false) {
           return entry.type.returnType;
         }
@@ -1302,6 +1415,12 @@ export class TypeChecker {
       case "ThisExpr": {
         if (!this.currentClass) {
           throw new TypeCheckError("'this' can only be used inside a class method.", expr.token);
+        }
+        if (this.initializingFieldOrder !== undefined) {
+          throw new TypeCheckError(
+            "Cannot use 'this' directly inside a field initializer; only already-initialized fields ('this.field') may be accessed.",
+            expr.token
+          );
         }
         this.recordHover(expr.token, "class", `this: ${this.currentClass.name}`, this.currentClass.doc);
         return { kind: "Class", name: this.currentClass.name };
@@ -1365,6 +1484,18 @@ export class TypeChecker {
       }
 
       case "MemberAccess": {
+        if (this.initializingFieldOrder !== undefined && expr.object.kind === "ThisExpr") {
+          const clsType: Type = { kind: "Class", name: this.currentClass!.name };
+          this.exprTypes.set(expr.object, clsType);
+          const field = this.checkThisFieldInInit(expr.name);
+          this.recordHover(
+            expr.name,
+            "field",
+            `${field.isConst ? "const" : "let"} ${this.currentClass!.name}.${expr.name.lexeme}: ${typeToString(field.type)}`,
+            field.doc
+          );
+          return field.type;
+        }
         const objType = this.checkExpr(expr.object);
         return this.resolveMemberOnType(objType, expr, expected);
       }
@@ -1381,6 +1512,9 @@ export class TypeChecker {
           const clsName = expr.object.name;
           const initOverloads = this.lookupInitOverloads(clsName);
           const clsInfo = this.classes.get(clsName)!;
+          if (this.initStack.length > 0) {
+            this.recordHoistedRef(`class:${clsName}`, clsName, this.initStack[0].scope, expr.object.token);
+          }
           if (initOverloads.length === 0) {
             this.checkCallArgs(expr.args, [], clsName, expr.token);
             this.resolvedNames.set(expr, "");
@@ -1394,25 +1528,40 @@ export class TypeChecker {
         }
 
         if (expr.object.kind === "Identifier") {
-          const entry = this.scope.lookup(expr.object.name);
-          if (entry?.overloads) {
-            const callable = entry.overloads.filter((o) => o.hasParens);
-            if (callable.length > 0) {
-              const chosen = this.resolveOverload(callable, expr.args, expr.object.name, expr.token);
-              if (chosen.returnType === undefined) {
-                throw new TypeCheckError(
-                  `Function '${expr.object.name}' is referenced before its return type is inferred; add an explicit return type.`,
-                  expr.object.token
-                );
+          const found = this.scope.lookupWithOwner(expr.object.name);
+          if (found?.entry.overloads) {
+            const { entry, owner } = found;
+            if (entry?.overloads) {
+              const callable = entry.overloads.filter((o) => o.hasParens);
+              if (callable.length > 0) {
+                const chosen = this.resolveOverload(callable, expr.args, expr.object.name, expr.token);
+                if (chosen.returnType === undefined) {
+                  throw new TypeCheckError(
+                    `Function '${expr.object.name}' is referenced before its return type is inferred; add an explicit return type.`,
+                    expr.object.token
+                  );
+                }
+                this.resolvedNames.set(expr.object, chosen.mangledName);
+                this.recordHover(expr.object.token, "function", this.formatOverloadSig(expr.object.name, chosen), chosen.doc);
+                this.recordHoistedRef(`fn:${chosen.mangledName}`, expr.object.name, owner, expr.object.token);
+                return chosen.returnType;
               }
-              this.resolvedNames.set(expr.object, chosen.mangledName);
-              this.recordHover(expr.object.token, "function", this.formatOverloadSig(expr.object.name, chosen), chosen.doc);
-              return chosen.returnType;
             }
           }
         }
 
         if (expr.object.kind === "MemberAccess") {
+          if (this.initializingFieldOrder !== undefined && expr.object.object.kind === "ThisExpr") {
+            const field = this.checkThisFieldInInit(expr.object.name);
+            if (field.type.kind !== "Function") {
+              throw new TypeCheckError(
+                `Cannot call value of non-function type '${typeToString(field.type)}'.`,
+                expr.token
+              );
+            }
+            this.checkCallArgs(expr.args, field.type.params, expr.object.name.lexeme, expr.token);
+            return field.type.returnType;
+          }
           const objType = this.checkExpr(expr.object.object);
           const prop = expr.object.name.lexeme;
           if (objType.kind === "Class" && !this.lookupField(objType.name, prop)) {
@@ -1504,13 +1653,15 @@ export class TypeChecker {
 
       case "Assign": {
         if (expr.target.kind === "Identifier") {
-          const entry = this.scope.lookup(expr.target.name);
-          if (!entry) {
+          const found = this.scope.lookupWithOwner(expr.target.name);
+          if (!found) {
             throw new TypeCheckError(`Undefined variable '${expr.target.name}'.`, expr.target.token);
           }
+          const { entry, owner } = found;
           if (entry.isConst) {
             throw new TypeCheckError(`Cannot reassign constant '${expr.target.name}'.`, expr.token);
           }
+          this.recordVarRead(expr.target.name, owner);
           const valueType = this.checkExpr(expr.value, entry.type);
           if (!isAssignable(valueType, entry.type, this.isSubclass)) {
             throw new TypeCheckError(
@@ -1518,8 +1669,9 @@ export class TypeChecker {
               expr.token
             );
           }
+          this.recordCoercion(expr.value, valueType, entry.type);
           this.recordHover(expr.target.token, "variable", `let ${expr.target.name}: ${typeToString(entry.type)}`, entry.doc);
-          return valueType;
+          return entry.type;
         }
 
         if (expr.target.kind === "Index") {
@@ -1535,18 +1687,30 @@ export class TypeChecker {
               expr.token
             );
           }
-          return valueType;
+          this.recordCoercion(expr.value, valueType, slotType);
+          return slotType;
         }
 
         if (expr.target.kind === "MemberAccess") {
-          const objType = this.checkExpr(expr.target.object);
-          if (objType.kind !== "Class") {
-            throw new TypeCheckError(`Cannot assign to property of non-class type '${typeToString(objType)}'.`, expr.token);
-          }
           const prop = expr.target.name.lexeme;
-          const field = this.lookupField(objType.name, prop);
+          let objName: string;
+          let field: FieldInfo | undefined;
+
+          if (this.initializingFieldOrder !== undefined && expr.target.object.kind === "ThisExpr") {
+            objName = this.currentClass!.name;
+            this.exprTypes.set(expr.target.object, { kind: "Class", name: objName });
+            field = this.checkThisFieldInInit(expr.target.name);
+          } else {
+            const objType = this.checkExpr(expr.target.object);
+            if (objType.kind !== "Class") {
+              throw new TypeCheckError(`Cannot assign to property of non-class type '${typeToString(objType)}'.`, expr.token);
+            }
+            objName = objType.name;
+            field = this.lookupField(objName, prop);
+          }
+
           if (!field) {
-            throw new TypeCheckError(`Class '${objType.name}' has no mutable field '${prop}'.`, expr.target.name);
+            throw new TypeCheckError(`Class '${objName}' has no mutable field '${prop}'.`, expr.target.name);
           }
           if (field.isConst) {
             throw new TypeCheckError(`Cannot reassign constant field '${prop}'.`, expr.token);
@@ -1559,8 +1723,9 @@ export class TypeChecker {
               expr.token
             );
           }
-          this.recordHover(expr.target.name, "field", `let ${objType.name}.${prop}: ${typeToString(field.type)}`, field.doc);
-          return valueType;
+          this.recordCoercion(expr.value, valueType, field.type);
+          this.recordHover(expr.target.name, "field", `let ${objName}.${prop}: ${typeToString(field.type)}`, field.doc);
+          return field.type;
         }
         throw new TypeCheckError(`Assignment to '${expr.target.kind}' is not implemented yet.`, expr.token);
       }
@@ -1635,6 +1800,7 @@ export class TypeChecker {
               expr.token
             );
           }
+          this.recordCoercion(expr.indexes[0], idxTypes[0], objType.key);
           return objType.value;
         }
 
@@ -1701,14 +1867,17 @@ export class TypeChecker {
 
         const prevScope = this.scope;
         this.scope = new Scope(prevScope);
+        const blockTracker = this.createInitTracker(this.scope);
+        this.initStack.push(blockTracker);
         try {
           for (const stmt of expr.statements) {
             if (stmt.kind === "FuncDecl") {
               this.hoistFuncSignature(stmt);
             }
           }
-          for (const stmt of expr.statements) {
-            this.capture(() => this.checkStmt(stmt))
+          for (let i = 0; i < expr.statements.length; i++) {
+            blockTracker.currentIndex = i;
+            this.capture(() => this.checkStmt(expr.statements[i]));
           }
 
           const last = expr.statements[expr.statements.length - 1];
@@ -1717,11 +1886,16 @@ export class TypeChecker {
             last?.kind === "BreakStmt" ||
             last?.kind === "ContinueStmt"
           ) {
+            this.validateInitOrder(blockTracker);
             return Types.Never;
           }
 
-          return expr.returnExpr ? this.checkExpr(expr.returnExpr, expected) : Types.Void;
+          blockTracker.currentIndex = expr.statements.length;
+          const result = expr.returnExpr ? this.checkExpr(expr.returnExpr, expected) : Types.Void;
+          this.validateInitOrder(blockTracker);
+          return result;
         } finally {
+          this.initStack.pop();
           this.scope = prevScope;
         }
       }
@@ -1746,6 +1920,8 @@ export class TypeChecker {
             expr.token
           );
         }
+        this.recordCoercion(expr.success, successType, merged);
+        this.recordCoercion(expr.fail, failType, merged);
         return merged;
       }
 
@@ -1760,7 +1936,7 @@ export class TypeChecker {
 
         const loop: LoopContext = {
           expectedValue: unwrapOptional(expected),
-          breakTypes: [],
+          breaks: [],
           hasBareBreak: false,
         };
         this.loopStack.push(loop);
@@ -1781,7 +1957,7 @@ export class TypeChecker {
         this.scope = new Scope(prevScope);
         const loop: LoopContext = {
           expectedValue: unwrapOptional(expected),
-          breakTypes: [],
+          breaks: [],
           hasBareBreak: false,
         };
         this.loopStack.push(loop);
@@ -1806,6 +1982,8 @@ export class TypeChecker {
 
         let resultType: Type | undefined;
 
+        const armResults: Array<{ expr: Expr; type: Type }> = [];
+
         for (const arm of expr.arms) {
           for (const pat of arm.patterns) {
             if (pat.kind === "Wildcard") {
@@ -1823,6 +2001,7 @@ export class TypeChecker {
           }
 
           const armType = this.checkExpr(arm.success, expected);
+          armResults.push({ expr: arm.success, type: armType });
           if (!resultType) {
             resultType = armType;
           } else {
@@ -1851,6 +2030,10 @@ export class TypeChecker {
             "Non-exhaustive 'match' expression producing a value; add a wildcard '_' arm.",
             expr.token
           );
+        }
+
+        for (const arm of armResults) {
+          this.recordCoercion(arm.expr, arm.type, resultType);
         }
 
         return resultType;
@@ -1991,7 +2174,7 @@ export class TypeChecker {
   }
 
   private resolveLoopType(loop: LoopContext, token: Token): Type {
-    if (loop.breakTypes.length === 0) {
+    if (loop.breaks.length === 0) {
       return Types.Void;
     }
 
@@ -2002,16 +2185,20 @@ export class TypeChecker {
       );
     }
 
-    let merged = loop.breakTypes[0];
-    for (let i = 1; i < loop.breakTypes.length; i++) {
-      const next = commonType(merged, loop.breakTypes[i], this.isSubclass);
+    let merged = loop.breaks[0].type;
+    for (let i = 1; i < loop.breaks.length; i++) {
+      const next = commonType(merged, loop.breaks[i].type, this.isSubclass);
       if (!next) {
         throw new TypeCheckError(
-          `Incompatible 'break' value types in loop: '${typeToString(merged)}' and '${typeToString(loop.breakTypes[i])}'.`,
+          `Incompatible 'break' value types in loop: '${typeToString(merged)}' and '${typeToString(loop.breaks[i].type)}'.`,
           token
         );
       }
       merged = next;
+    }
+
+    for (const b of loop.breaks) {
+      this.recordCoercion(b.expr, b.type, merged);
     }
 
     return optionalOf(merged);
@@ -2135,26 +2322,35 @@ export class TypeChecker {
       );
     }
 
-    if (viable.length === 1) return viable[0];
+    let chosen: T | undefined;
+    if (viable.length === 1) {
+      chosen = viable[0];
+    } else {
+      const best = viable.filter((cand) =>
+        viable.every(
+          (other) =>
+            other === cand ||
+            (this.isAtLeastAsSpecific(cand, other) && !this.isAtLeastAsSpecific(other, cand))
+        )
+      );
+      if (best.length === 1) chosen = best[0];
+    }
 
-    const best = viable.filter((cand) =>
-      viable.every(
-        (other) =>
-          other === cand ||
-          (this.isAtLeastAsSpecific(cand, other) && !this.isAtLeastAsSpecific(other, cand))
-      )
-    );
+    if (!chosen) {
+      const got = argTypes.map(typeToString).join(", ");
+      const sigs = viable
+        .map((c) => `(${c.params.map(typeToString).join(", ")})`)
+        .join(" | ");
+      throw new TypeCheckError(
+        `Ambiguous call to '${label}(${got})'. Matching overloads: ${sigs}`,
+        token
+      );
+    }
 
-    if (best.length === 1) return best[0];
-
-    const got = argTypes.map(typeToString).join(", ");
-    const sigs = viable
-      .map((c) => `(${c.params.map(typeToString).join(", ")})`)
-      .join(" | ");
-    throw new TypeCheckError(
-      `Ambiguous call to '${label}(${got})'. Matching overloads: ${sigs}`,
-      token
-    );
+    for (let i = 0; i < args.length; i++) {
+      this.recordCoercion(args[i], argTypes[i], chosen.params[i]);
+    }
+    return chosen;
   }
 
   private resolveContextualOverload<T extends FuncOverload>(
@@ -2347,5 +2543,164 @@ export class TypeChecker {
       signature,
       ...(doc ? { doc } : {}),
     });
+  }
+
+  private recordCoercion(expr: Expr, from: Type, to: Type): void {
+    const fromBase = unwrapOptional(from);
+    const toBase = unwrapOptional(to);
+    if (!fromBase || !toBase) return;
+
+    if (isNumeric(fromBase) && isNumeric(toBase) && !typeEquals(fromBase, toBase)) {
+      if (toBase.kind === "Primitive") {
+        this.coercions.set(expr, toBase.name as NumericPrimitiveName);
+      }
+      return;
+    }
+
+    if (
+      (fromBase.kind === "Vector" && toBase.kind === "Vector") ||
+      (fromBase.kind === "Matrix" && toBase.kind === "Matrix")
+    ) {
+      if (!typeEquals(fromBase.element, toBase.element) && toBase.element.kind === "Primitive") {
+        this.coercions.set(expr, toBase.element.name as NumericPrimitiveName);
+      }
+    }
+  }
+
+  private createInitTracker(scope: Scope): InitTracker {
+    return {
+      scope,
+      currentIndex: 0,
+      varIndex: new Map(),
+      varNameByIndex: new Map(),
+      captures: new Map(),
+      deps: new Map(),
+      refSites: [],
+    };
+  }
+
+  private findTracker(scope: Scope): InitTracker | undefined {
+    for (let i = this.initStack.length - 1; i >= 0; i--) {
+      if (this.initStack[i].scope === scope) return this.initStack[i];
+    }
+    return undefined;
+  }
+
+  private recordVarRead(name: string, owner: Scope): void {
+    const tracker = this.findTracker(owner);
+    if (!tracker) return;
+    const vIdx = tracker.varIndex.get(name);
+    if (vIdx === undefined) return;
+
+    for (const enc of this.enclosingHoisted) {
+      if (enc.tracker === tracker) {
+        let set = tracker.captures.get(enc.key);
+        if (!set) {
+          set = new Set();
+          tracker.captures.set(enc.key, set);
+        }
+        set.add(vIdx);
+      }
+    }
+  }
+
+  private recordHoistedRef(key: string, display: string, owner: Scope, token: Token): void {
+    const tracker = this.findTracker(owner);
+    if (!tracker) return;
+
+    let insideHoisted = false;
+    for (const enc of this.enclosingHoisted) {
+      if (enc.tracker === tracker) {
+        insideHoisted = true;
+        if (enc.key !== key) {
+          let set = tracker.deps.get(enc.key);
+          if (!set) {
+            set = new Set();
+            tracker.deps.set(enc.key, set);
+          }
+          set.add(key);
+        }
+      }
+    }
+
+    if (!insideHoisted) {
+      tracker.refSites.push({ name: key, display, index: tracker.currentIndex, token });
+    }
+  }
+
+  private validateInitOrder(tracker: InitTracker): void {
+    if (tracker.refSites.length === 0) return;
+
+    // Compute transitive max captured variable index for each hoisted symbol
+    const maxCaptured = new Map<string, number>();
+    const allKeys = new Set<string>([...tracker.captures.keys(), ...tracker.deps.keys()]);
+
+    for (const key of allKeys) {
+      const caps = tracker.captures.get(key);
+      let maxIdx = -1;
+      if (caps) {
+        for (const idx of caps) if (idx > maxIdx) maxIdx = idx;
+      }
+      maxCaptured.set(key, maxIdx);
+    }
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [key, depSet] of tracker.deps) {
+        let cur = maxCaptured.get(key) ?? -1;
+        for (const dep of depSet) {
+          const depMax = maxCaptured.get(dep) ?? -1;
+          if (depMax > cur) {
+            cur = depMax;
+            changed = true;
+          }
+        }
+        maxCaptured.set(key, cur);
+      }
+    }
+
+    for (const ref of tracker.refSites) {
+      const reqIdx = maxCaptured.get(ref.name) ?? -1;
+      if (reqIdx >= ref.index) {
+        const varName = tracker.varNameByIndex.get(reqIdx) ?? "variable";
+        this.diagnostics.push(
+          new TypeCheckError(
+            `Cannot use '${ref.display}' before '${varName}' (captured by '${ref.display}') is initialized.`,
+            ref.token
+          ).toDiagnostic()
+        );
+      }
+    }
+  }
+
+  private checkThisFieldInInit(propToken: Token): FieldInfo {
+    const cls = this.currentClass!;
+    const prop = propToken.lexeme;
+
+    const ownField = cls.fields.get(prop);
+    if (ownField) {
+      if (ownField.declOrder >= this.initializingFieldOrder!) {
+        throw new TypeCheckError(
+          `Field '${prop}' cannot be accessed before it is initialized.`,
+          propToken
+        );
+      }
+      return ownField;
+    }
+
+    if (cls.parent) {
+      const parentField = this.lookupField(cls.parent, prop);
+      if (parentField) return parentField;
+    }
+
+    if (this.lookupMethods(cls.name, prop).length > 0) {
+      throw new TypeCheckError(
+        `Cannot call method '${prop}' on 'this' inside a field initializer; move this logic into 'init()'.`,
+        propToken
+      );
+    }
+
+    throw new TypeCheckError(`Class '${cls.name}' has no field '${prop}'.`, propToken);
   }
 }

@@ -345,7 +345,7 @@ describe("TypeChecker - Exhaustive Edge Cases", () => {
         let fact: Int = 5!;
         let factBig: BigInt = bi!;
         let approx: Boolean = (3.14 ~= 3.141) && (<1, 2> ~= <1.0, 2.0>);
-        let matPow: Matrix<Int> = <1, 2; 3, 4> ** 2;
+        let matPow: Matrix<Double> = <1, 2; 3, 4> ** 2;
         let matDiv: Matrix<Double> = <1, 2; 3, 4> / 2;
         let rowMul: Vector<Int> = <1, 2> * <1, 2; 3, 4>;
         let setDiff: Set<Int> = {1, 2, 3} \\ {2};

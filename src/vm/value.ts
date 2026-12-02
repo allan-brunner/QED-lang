@@ -38,7 +38,7 @@ export type QValue =
   | { readonly kind: "String"; readonly value: string }
   | { readonly kind: "None" }
   | { readonly kind: "Void" }
-  | { readonly kind: "Vector"; readonly data: QValue[] }
+  | { readonly kind: "Vector"; readonly data: QValue[]; readonly elemKind?: "Int" | "BigInt" | "Float" | "Double" | "Complex" }
   | { readonly kind: "Matrix"; readonly rows: number; readonly cols: number; readonly data: QValue[] }
   | { readonly kind: "List"; readonly elements: QValue[] }
   | { readonly kind: "Set"; readonly elements: Map<string, QValue> }

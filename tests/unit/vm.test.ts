@@ -9,7 +9,7 @@ import { Parser } from "../../src/core/parser.js";
 function runQED(code: string) {
   const analysis = analyze(code);
   expect(analysis.diagnostics).toEqual([]);
-  const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes, new Map(), analysis.resolvedNames);
+  const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes, new Map(), analysis.resolvedNames, analysis.coercions);
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
   vm.run(proto);
@@ -28,7 +28,8 @@ function runQEDWithModules(code: string, modules: Record<string, string>) {
     false,
     analysis.exprTypes,
     analysis.modules,
-    analysis.resolvedNames
+    analysis.resolvedNames,
+    analysis.coercions
   );
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
@@ -416,8 +417,8 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
       rows: 2,
       cols: 2,
       data: [
-        { kind: "Int", value: 7 }, { kind: "Int", value: 10 },
-        { kind: "Int", value: 15 }, { kind: "Int", value: 22 },
+        { kind: "Double", value: 7 }, { kind: "Double", value: 10 },
+        { kind: "Double", value: 15 }, { kind: "Double", value: 22 },
       ],
     });
     expect(vm.getGlobal("checkInv")).toEqual({ kind: "Boolean", value: true });

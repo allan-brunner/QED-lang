@@ -2,7 +2,7 @@ import { Expr, Stmt, TypeNode } from "../core/ast.js";
 import { Token, TokenType } from "../core/token.js";
 import { Chunk, NO_LOC, NumericTag, OpCode, SourceLoc } from "../vm/bytecode.js";
 import { FunctionProto, UpvalueDesc, V } from "../vm/value.js";
-import { Type } from "../core/types.js";
+import { Type, NumericPrimitiveName } from "../core/types.js";
 import { BUILTIN_MODULES } from "../core/builtins.js";
 
 function locOf(token?: Token): SourceLoc {
@@ -44,6 +44,16 @@ function numericTagFromType(type?: Type): NumericTag | undefined {
   return undefined;
 }
 
+function numericTagFromName(name: NumericPrimitiveName): NumericTag {
+  switch (name) {
+    case "Int": return NumericTag.Int;
+    case "BigInt": return NumericTag.BigInt;
+    case "Float": return NumericTag.Float;
+    case "Double": return NumericTag.Double;
+    case "Complex": return NumericTag.Complex;
+  }
+}
+
 interface Local {
   readonly name: string;
   readonly slot: number;
@@ -73,6 +83,7 @@ export class Compiler {
   private scopeDepth: number;
   private nextLocalSlot = 0;
   private operandDepth = 0;
+  private coercions?: ReadonlyMap<Expr, NumericPrimitiveName>;
 
   constructor(
     private readonly enclosing?: Compiler,
@@ -89,10 +100,12 @@ export class Compiler {
     returnLastExpr = false,
     exprTypes?: ReadonlyMap<Expr, Type>,
     modules?: ReadonlyMap<string, readonly Stmt[]>,
-    resolvedNames?: ReadonlyMap<Stmt | Expr, string>
+    resolvedNames?: ReadonlyMap<Stmt | Expr, string>,
+    coercions?: ReadonlyMap<Expr, NumericPrimitiveName>
   ): FunctionProto {
     this.exprTypes = exprTypes;
     this.resolvedNames = resolvedNames;
+    this.coercions = coercions;
 
     const importedGroups = modules ? [...modules.values()] : [];
     const allGroups: readonly (readonly Stmt[])[] = [...importedGroups, stmts];
@@ -248,14 +261,7 @@ export class Compiler {
 
     for (const param of stmt.params) {
       const tag = numericTagOf(param.typeAnnotation);
-      const slot = child.declareLocal(param.name.lexeme, tag);
-      if (tag !== undefined && tag !== NumericTag.Int) {
-        const pLoc = locOf(param.name);
-        child.chunk.emitOpU16(OpCode.GET_LOCAL, slot, pLoc);
-        child.chunk.emitOpU8(OpCode.CAST_NUM, tag, pLoc);
-        child.chunk.emitOpU16(OpCode.SET_LOCAL, slot, pLoc);
-        child.chunk.emitOp(OpCode.POP, pLoc);
-      }
+      child.declareLocal(param.name.lexeme, tag);
     }
 
     child.compileExpr(stmt.body);
@@ -374,6 +380,7 @@ export class Compiler {
   }
 
   private emitNumericCast(tag: NumericTag | undefined, loc: SourceLoc): void {
+    if (this.root.coercions) return;
     if (tag !== undefined && tag !== NumericTag.Int) {
       this.chunk.emitOpU8(OpCode.CAST_NUM, tag, loc);
     }
@@ -477,14 +484,24 @@ export class Compiler {
   private compileExpr(expr: Expr): void {
     const depthBefore = this.operandDepth;
     this.emitExpr(expr);
+    const coerceTo = this.root.coercions?.get(expr);
+    if (coerceTo && !(expr.kind === "IntLit" && coerceTo === "BigInt")) {
+      this.chunk.emitOpU8(OpCode.CAST_NUM, numericTagFromName(coerceTo), NO_LOC);
+    }
     this.operandDepth = depthBefore + 1;
   }
 
   private emitExpr(expr: Expr): void {
     switch (expr.kind) {
-      case "IntLit":
+      case "IntLit": {
+        const coerceTo = this.root.coercions?.get(expr);
+        if (coerceTo === "BigInt") {
+          this.chunk.emitConstant(V.bigint(expr.value), locOf(expr.token));
+          return;
+        }
         this.chunk.emitConstant(V.int(Number(expr.value)), locOf(expr.token));
         return;
+      }
 
       case "FloatLit":
         this.chunk.emitConstant(V.float(expr.value), locOf(expr.token));
@@ -539,7 +556,14 @@ export class Compiler {
 
       case "VectorLit": {
         for (const el of expr.elements) this.compileExpr(el);
-        this.chunk.emitOpU16(OpCode.BUILD_VEC, expr.elements.length, locOf(expr.token));
+        const loc = locOf(expr.token);
+        this.chunk.emitOpU16(OpCode.BUILD_VEC, expr.elements.length, loc);
+        if (expr.elements.length === 0) {
+          const tag = numericTagFromType(this.root.exprTypes?.get(expr));
+          if (tag !== undefined && tag !== NumericTag.Double) {
+            this.chunk.emitOpU8(OpCode.CAST_NUM, tag, loc);
+          }
+        }
         return;
       }
 

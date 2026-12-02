@@ -34,6 +34,12 @@ export class Scope {
     return this.symbols.get(name);
   }
 
+  lookupWithOwner(name: string): { readonly entry: SymbolEntry; readonly owner: Scope } | undefined {
+    const own = this.symbols.get(name);
+    if (own) return { entry: own, owner: this };
+    return this.parent?.lookupWithOwner(name);
+  }
+
   hasOwn(name: string): boolean {
     return this.symbols.has(name);
   }

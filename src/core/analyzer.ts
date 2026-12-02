@@ -4,7 +4,7 @@ import { TypeChecker, ModuleLoader } from "./typechecker.js";
 import { Diagnostic, QEDError } from "./diagnostics.js";
 import { Token } from "./token.js";
 import { Expr, Stmt } from "./ast.js";
-import { Type } from "./types.js";
+import { NumericPrimitiveName, Type } from "./types.js";
 
 export interface AnalyzeOptions {
   readonly file?: string;
@@ -17,8 +17,9 @@ export interface AnalysisResult {
   readonly ast: readonly Stmt[];
   readonly exprTypes: ReadonlyMap<Expr, Type>;
   readonly resolvedNames: ReadonlyMap<Stmt | Expr, string>;
+  readonly coercions: ReadonlyMap<Expr, NumericPrimitiveName>;
   readonly diagnostics: readonly Diagnostic[];
-  readonly modules: ReadonlyMap<string, readonly Stmt[]>
+  readonly modules: ReadonlyMap<string, readonly Stmt[]>;
 }
 
 export function analyze(source: string, options: AnalyzeOptions = {}): AnalysisResult {
@@ -30,7 +31,7 @@ export function analyze(source: string, options: AnalyzeOptions = {}): AnalysisR
   } catch (err) {
     if (err instanceof QEDError) {
       diagnostics.push(err.toDiagnostic(options.file));
-      return { ok: false, tokens, ast: [], exprTypes: new Map(), resolvedNames: new Map(), diagnostics, modules: new Map() };
+      return { ok: false, tokens, ast: [], exprTypes: new Map(), resolvedNames: new Map(), diagnostics, modules: new Map(), coercions: new Map() };
     }
     throw err;
   }
@@ -53,6 +54,7 @@ export function analyze(source: string, options: AnalyzeOptions = {}): AnalysisR
     exprTypes: checker.exprTypes,
     resolvedNames: checker.resolvedNames,
     diagnostics,
-    modules: checker.loadedModules
+    modules: checker.loadedModules,
+    coercions: checker.coercions
   };
 }

@@ -40,6 +40,16 @@ export function isNumVal(v: QValue): v is NumericValue {
   );
 }
 
+export function zeroOfKind(kind: NumericValue["kind"] = "Double"): NumericValue {
+  switch (kind) {
+    case "Int": return V.int(0) as NumericValue;
+    case "BigInt": return V.bigint(0n) as NumericValue;
+    case "Float": return V.float(0) as NumericValue;
+    case "Double": return V.double(0) as NumericValue;
+    case "Complex": return V.complex(0, 0) as NumericValue;
+  }
+}
+
 export function promotedKind(a: NumericValue, b: NumericValue): NumericValue["kind"] {
   if (
     (a.kind === "BigInt" && b.kind === "Float") ||
@@ -48,6 +58,21 @@ export function promotedKind(a: NumericValue, b: NumericValue): NumericValue["ki
     return "Double";
   }
   return NUM_RANK[a.kind] >= NUM_RANK[b.kind] ? a.kind : b.kind;
+}
+
+function promotedKindName(
+  a: NumericValue["kind"],
+  b: NumericValue["kind"]
+): NumericValue["kind"] {
+  if ((a === "BigInt" && b === "Float") || (a === "Float" && b === "BigInt")) {
+    return "Double";
+  }
+  return NUM_RANK[a] >= NUM_RANK[b] ? a : b;
+}
+
+function vecElemKind(v: VecVal): NumericValue["kind"] {
+  if (v.data.length > 0 && isNumVal(v.data[0])) return v.data[0].kind;
+  return v.elemKind ?? "Double";
 }
 
 export function commonNumericKind(items: readonly QValue[], loc: SourceLoc): NumericValue["kind"] {
@@ -108,7 +133,13 @@ export function coerceToKind(v: QValue, kind: NumericValue["kind"], loc: SourceL
 export function castNumeric(v: QValue, tag: NumericTag, loc: SourceLoc): QValue {
   if (v.kind === "None") return v;
   if (v.kind === "Vector") {
-    return { kind: "Vector", data: v.data.map((el) => castNumeric(el, tag, loc)) };
+    const elemKind =
+      tag === NumericTag.Int ? "Int"
+        : tag === NumericTag.BigInt ? "BigInt"
+          : tag === NumericTag.Float ? "Float"
+            : tag === NumericTag.Complex ? "Complex"
+              : "Double";
+    return { kind: "Vector", data: v.data.map((el) => castNumeric(el, tag, loc)), elemKind };
   }
   if (v.kind === "Matrix") {
     return {
@@ -414,7 +445,7 @@ export function negateValue(a: QValue, loc: SourceLoc): QValue {
     case "Float": return V.float(-a.value);
     case "Double": return V.double(-a.value);
     case "Complex": return V.complex(-a.re, -a.im);
-    case "Vector": return { kind: "Vector", data: a.data.map((x) => negateValue(x, loc)) };
+    case "Vector": return { kind: "Vector", data: a.data.map((x) => negateValue(x, loc)), elemKind: a.elemKind };
     case "Matrix": return { kind: "Matrix", rows: a.rows, cols: a.cols, data: a.data.map((x) => negateValue(x, loc)) };
     default:
       throw new RuntimeError(`Cannot negate '${a.kind}'.`, loc);
@@ -532,7 +563,9 @@ export function dotProduct(a: VecVal, b: VecVal, loc: SourceLoc): NumericValue {
       loc
     );
   }
-  if (a.data.length === 0) return V.double(0) as NumericValue;
+  if (a.data.length === 0) {
+    return zeroOfKind(promotedKindName(vecElemKind(a), vecElemKind(b)));
+  }
   let acc = execBinaryScalar(OpCode.MUL, a.data[0] as NumericValue, b.data[0] as NumericValue, loc);
   for (let i = 1; i < a.data.length; i++) {
     const prod = execBinaryScalar(OpCode.MUL, a.data[i] as NumericValue, b.data[i] as NumericValue, loc);
@@ -785,24 +818,37 @@ export function matInverse(m: MatVal, loc: SourceLoc): MatVal {
 
 export function matPower(m: MatVal, exp: number, loc: SourceLoc): MatVal {
   if (m.rows !== m.cols) {
-    throw new RuntimeError(`Matrix exponentiation requires a square matrix, got ${m.rows}x${m.cols}.`, loc);
+    throw new RuntimeError(
+      `Matrix exponentiation requires a square matrix, got ${m.rows}x${m.cols}.`,
+      loc
+    );
   }
   const n = m.rows;
-  const elemKind = commonNumericKind(m.data, loc);
-  const makeId = (kind: NumericValue["kind"]): MatVal => {
+  const targetKind: NumericValue["kind"] =
+    commonNumericKind(m.data, loc) === "Complex" ? "Complex" : "Double";
+
+  const makeId = (): MatVal => {
     const data: QValue[] = new Array(n * n);
     for (let r = 0; r < n; r++) {
       for (let c = 0; c < n; c++) {
-        data[r * n + c] = coerceToKind(V.int(r === c ? 1 : 0), kind, loc);
+        data[r * n + c] = coerceToKind(V.int(r === c ? 1 : 0), targetKind, loc);
       }
     }
     return { kind: "Matrix", rows: n, cols: n, data };
   };
 
-  if (exp === 0) return makeId(elemKind);
-  let base: MatVal = exp < 0 ? matInverse(m, loc) : m;
+  if (exp === 0) return makeId();
+  let base: MatVal =
+    exp < 0
+      ? matInverse(m, loc)
+      : {
+        kind: "Matrix",
+        rows: n,
+        cols: n,
+        data: m.data.map((el) => coerceToKind(el, targetKind, loc)),
+      };
   let power = Math.abs(exp);
-  let acc: MatVal = makeId(exp < 0 ? "Double" : elemKind);
+  let acc: MatVal = makeId();
 
   while (power > 0) {
     if ((power & 1) === 1) acc = matMul(acc, base, loc);
@@ -829,6 +875,7 @@ export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QV
     }
     return {
       kind: "Vector",
+      elemKind: promotedKindName(vecElemKind(a), vecElemKind(b)),
       data: a.data.map((x, i) => execBinaryScalar(op, x as NumericValue, b.data[i] as NumericValue, loc)),
     };
   }
@@ -852,10 +899,18 @@ export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QV
   // Multiplication variants
   if (op === OpCode.MUL) {
     if (isNumVal(a) && b.kind === "Vector") {
-      return { kind: "Vector", data: b.data.map((x) => execBinaryScalar(OpCode.MUL, a, x as NumericValue, loc)) };
+      return {
+        kind: "Vector",
+        elemKind: promotedKindName(a.kind, vecElemKind(b)),
+        data: b.data.map((x) => execBinaryScalar(OpCode.MUL, a, x as NumericValue, loc)),
+      };
     }
     if (a.kind === "Vector" && isNumVal(b)) {
-      return { kind: "Vector", data: a.data.map((x) => execBinaryScalar(OpCode.MUL, x as NumericValue, b, loc)) };
+      return {
+        kind: "Vector",
+        elemKind: promotedKindName(vecElemKind(a), b.kind),
+        data: a.data.map((x) => execBinaryScalar(OpCode.MUL, x as NumericValue, b, loc)),
+      };
     }
     if (isNumVal(a) && b.kind === "Matrix") {
       return {
@@ -914,7 +969,14 @@ export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QV
   // Division by scalar
   if (op === OpCode.DIV && isNumVal(b)) {
     if (a.kind === "Vector") {
-      return { kind: "Vector", data: a.data.map((x) => execBinaryScalar(OpCode.DIV, x as NumericValue, b, loc)) };
+      const raw = promotedKindName(vecElemKind(a), b.kind);
+      const elemKind: NumericValue["kind"] =
+        raw === "Int" || raw === "BigInt" ? "Double" : raw;
+      return {
+        kind: "Vector",
+        elemKind,
+        data: a.data.map((x) => execBinaryScalar(OpCode.DIV, x as NumericValue, b, loc)),
+      };
     }
     if (a.kind === "Matrix") {
       return {

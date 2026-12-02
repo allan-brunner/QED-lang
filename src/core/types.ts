@@ -1,3 +1,5 @@
+export type NumericPrimitiveName = "Int" | "BigInt" | "Float" | "Double" | "Complex";
+
 export type PrimitiveName =
   | "Int"
   | "BigInt"
@@ -48,6 +50,30 @@ export function isOrdered(t: Type): boolean {
 
 export function isOrderedNumeric(t: Type): boolean {
   return isNumeric(t) && !(t.kind === "Primitive" && t.name === "Complex");
+}
+
+/**
+ * Strict subtyping where runtime value representations are directly compatible
+ * without emitting a CAST_NUM conversion.
+ */
+export function isRepresentationSubtype(
+  source: Type,
+  target: Type,
+  isSubclass?: SubclassChecker
+): boolean {
+  if (source.kind === "Primitive" && source.name === "Never") return true;
+  if (typeEquals(source, target)) return true;
+
+  if (target.kind === "Optional") {
+    if (source.kind === "Primitive" && source.name === "None") return true;
+    return isRepresentationSubtype(source, target.inner, isSubclass);
+  }
+
+  if (source.kind === "Class" && target.kind === "Class" && isSubclass) {
+    return isSubclass(source.name, target.name);
+  }
+
+  return false;
 }
 
 export function paramsEqual(a: readonly Type[], b: readonly Type[]): boolean {
