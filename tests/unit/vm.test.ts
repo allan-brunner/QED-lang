@@ -495,7 +495,7 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
     import "io";
 
     const a: List<Int> = [1 to 5];
-    const b = a;
+    let b = a;
     b.push(10);
     println(a);
     println(b);
@@ -519,7 +519,8 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
 
     // Pass-by-value into functions
     func mutateLocal(xs: List<Int>): Void {
-      xs.push(777);
+      let copy = xs;
+      copy.push(777);
     }
     mutateLocal(row);
 
@@ -529,7 +530,8 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
       func getItems(): List<Int> => this.items;
     }
     let box = Box();
-    box.getItems().push(30);
+    let copy = box.getItems();
+    copy.push(30);
     let boxLen = box.items.length;
   `);
 

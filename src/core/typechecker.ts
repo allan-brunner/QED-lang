@@ -1679,6 +1679,7 @@ export class TypeChecker {
           if (objType.kind === "Primitive" && objType.name === "String") {
             throw new TypeCheckError("Cannot mutate a String by index.", expr.token);
           }
+          this.checkMutableTarget(expr.target.object, "mutate", expr.token);
           const slotType = this.checkExpr(expr.target);
           const valueType = this.checkExpr(expr.value, slotType);
           if (!isAssignable(valueType, slotType, this.isSubclass)) {
@@ -2459,6 +2460,9 @@ export class TypeChecker {
 
     const builtinInfo = lookupBuiltinMemberInfo(objType, prop);
     if (builtinInfo) {
+      if (builtinInfo.mutating) {
+        this.checkMutableTarget(expr.object, `call mutating method '${prop}' on`, expr.name);
+      }
       this.recordHover(
         expr.name,
         builtinInfo.type.kind === "Function" ? "method" : "property",
@@ -2702,5 +2706,62 @@ export class TypeChecker {
     }
 
     throw new TypeCheckError(`Class '${cls.name}' has no field '${prop}'.`, propToken);
+  }
+
+  private checkMutableTarget(expr: Expr, action: string, token: Token): void {
+    switch (expr.kind) {
+      case "Grouping":
+        this.checkMutableTarget(expr.expr, action, token);
+        return;
+
+      case "Identifier": {
+        const entry = this.scope.lookup(expr.name);
+        if (entry?.isConst) {
+          throw new TypeCheckError(
+            `Cannot ${action} immutable constant '${expr.name}'.`,
+            token
+          );
+        }
+        return;
+      }
+
+      case "MemberAccess": {
+        const objType = this.exprTypes.get(expr.object);
+        if (objType?.kind === "Class") {
+          const field = this.lookupField(objType.name, expr.name.lexeme);
+          if (field) {
+            if (field.isConst) {
+              throw new TypeCheckError(
+                `Cannot ${action} immutable constant field '${objType.name}.${expr.name.lexeme}'.`,
+                token
+              );
+            }
+            return;
+          }
+        }
+        throw new TypeCheckError(
+          `Cannot ${action} temporary value returned by '.${expr.name.lexeme}'; bind it to a 'let' variable first.`,
+          token
+        );
+      }
+
+      case "Index": {
+        const objType = this.exprTypes.get(expr.object);
+        if (objType?.kind === "Matrix" && expr.indexes.length === 1) {
+          throw new TypeCheckError(
+            `Cannot ${action} a matrix row slice in place; use 'M[row, col] = ...' or 'M[row] = ...'.`,
+            token
+          );
+        }
+        this.checkMutableTarget(expr.object, action, token);
+        return;
+      }
+
+      default:
+        throw new TypeCheckError(
+          `Cannot ${action} an immutable temporary value; bind it to a 'let' variable first.`,
+          token
+        );
+    }
   }
 }

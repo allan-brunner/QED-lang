@@ -5,6 +5,7 @@ export interface BuiltinMemberInfo {
   readonly name: string;
   readonly type: Type;
   readonly doc: string;
+  readonly mutating?: boolean;
 }
 
 const fn = (params: readonly Type[], returnType: Type): Type => ({
@@ -181,8 +182,8 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "isEmpty", type: Types.Boolean, doc: "True if the list contains no elements." },
       { name: "first", type: optionalOf(objType.element), doc: "First element as an optional, or `None` if empty." },
       { name: "last", type: optionalOf(objType.element), doc: "Last element as an optional, or `None` if empty." },
-      { name: "push", type: fn([objType.element], Types.Void), doc: "Appends an element to the end of the list." },
-      { name: "pop", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the last element, or `None` if empty." },
+      { name: "push", type: fn([objType.element], Types.Void), doc: "Appends an element to the end of the list.", mutating: true },
+      { name: "pop", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the last element, or `None` if empty.", mutating: true },
       { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether the list contains an equal element." },
       { name: "reverse", type: fn([], objType), doc: "Returns a new list with elements in reverse order." }
     );
@@ -190,8 +191,8 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
     members.push(
       { name: "length", type: Types.Int, doc: "Number of unique elements in the set." },
       { name: "isEmpty", type: Types.Boolean, doc: "True if the set is empty." },
-      { name: "add", type: fn([objType.element], Types.Void), doc: "Inserts an element into the set." },
-      { name: "remove", type: fn([objType.element], Types.Boolean), doc: "Removes an element and returns `true` if it was present." },
+      { name: "add", type: fn([objType.element], Types.Void), doc: "Inserts an element into the set.", mutating: true },
+      { name: "remove", type: fn([objType.element], Types.Boolean), doc: "Removes an element and returns `true` if it was present.", mutating: true },
       { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether the element is in the set." }
     );
   } else if (objType.kind === "Deque") {
@@ -200,10 +201,10 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "isEmpty", type: Types.Boolean, doc: "True if the deque is empty." },
       { name: "front", type: optionalOf(objType.element), doc: "Front element as an optional, or `None` if empty." },
       { name: "back", type: optionalOf(objType.element), doc: "Back element as an optional, or `None` if empty." },
-      { name: "pushFront", type: fn([objType.element], Types.Void), doc: "Inserts an element at the front." },
-      { name: "pushBack", type: fn([objType.element], Types.Void), doc: "Appends an element at the back." },
-      { name: "popFront", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the front element, or `None` if empty." },
-      { name: "popBack", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the back element, or `None` if empty." },
+      { name: "pushFront", type: fn([objType.element], Types.Void), doc: "Inserts an element at the front.", mutating: true },
+      { name: "pushBack", type: fn([objType.element], Types.Void), doc: "Appends an element at the back.", mutating: true },
+      { name: "popFront", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the front element, or `None` if empty.", mutating: true },
+      { name: "popBack", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the back element, or `None` if empty.", mutating: true },
       { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether an equal element is in the deque." }
     );
   } else if (objType.kind === "Heap") {
@@ -211,8 +212,8 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "length", type: Types.Int, doc: "Number of elements in the min-heap." },
       { name: "isEmpty", type: Types.Boolean, doc: "True if the heap is empty." },
       { name: "peek", type: optionalOf(objType.element), doc: "Smallest element without removing it, or `None` if empty." },
-      { name: "push", type: fn([objType.element], Types.Void), doc: "Inserts an element while maintaining min-heap order." },
-      { name: "pop", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the smallest element, or `None` if empty." },
+      { name: "push", type: fn([objType.element], Types.Void), doc: "Inserts an element while maintaining min-heap order.", mutating: true },
+      { name: "pop", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the smallest element, or `None` if empty.", mutating: true },
       { name: "toList", type: fn([], { kind: "List", element: objType.element }), doc: "Returns all elements in ascending sorted order." }
     );
   } else if (objType.kind === "Map") {
@@ -222,8 +223,8 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "keys", type: { kind: "List", element: objType.key }, doc: "List of all keys in insertion order." },
       { name: "values", type: { kind: "List", element: objType.value }, doc: "List of all values in insertion order." },
       { name: "get", type: fn([objType.key], optionalOf(objType.value)), doc: "Returns the value for `key` as an optional, or `None`." },
-      { name: "remove", type: fn([objType.key], optionalOf(objType.value)), doc: "Deletes `key` and returns its previous value, or `None`." },
-      { name: "set", type: fn([objType.key, objType.value], Types.Void), doc: "Inserts or updates the value for `key`." },
+      { name: "remove", type: fn([objType.key], optionalOf(objType.value)), doc: "Deletes `key` and returns its previous value, or `None`.", mutating: true },
+      { name: "set", type: fn([objType.key, objType.value], Types.Void), doc: "Inserts or updates the value for `key`.", mutating: true },
       { name: "has", type: fn([objType.key], Types.Boolean), doc: "True if `key` exists in the map." }
     );
   }
