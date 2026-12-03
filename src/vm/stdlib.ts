@@ -24,9 +24,9 @@ import {
   commonNumericKind,
   compareOrdered,
 } from "./ops.js";
-import { FunctionProto, QClass, QValue, V } from "./value.js";
+import { FunctionProto, NativeFn, QClass, QValue, V } from "./value.js";
 
-const native = (name: string, fn: (args: readonly QValue[]) => QValue): QValue => ({
+const native = (name: string, fn: NativeFn): QValue => ({
   kind: "NativeFunc",
   name,
   fn,
@@ -75,18 +75,18 @@ function gcdInt(a: number, b: number): number {
 export function registerCollectionConstructors(globals: Map<string, QValue>): void {
   globals.set(
     "List",
-    native("List", (args) => ({
+    native("List", (args, callLoc) => ({
       kind: "List",
-      elements: args.length === 1 ? toIterableItems(args[0], { line: 1, column: 1 }).map(cloneValue) : [],
+      elements: args.length === 1 ? toIterableItems(args[0], callLoc).map(cloneValue) : [],
     }))
   );
 
   globals.set(
     "Set",
-    native("Set", (args) => {
+    native("Set", (args, callLoc) => {
       const elements = new Map<string, QValue>();
       if (args.length === 1) {
-        for (const item of toIterableItems(args[0], { line: 1, column: 1 })) {
+        for (const item of toIterableItems(args[0], callLoc)) {
           const copy = cloneValue(item);
           elements.set(valueKey(copy), copy);
         }
@@ -110,19 +110,19 @@ export function registerCollectionConstructors(globals: Map<string, QValue>): vo
 
   globals.set(
     "Deque",
-    native("Deque", (args) => ({
+    native("Deque", (args, callLoc) => ({
       kind: "Deque",
-      elements: args.length === 1 ? toIterableItems(args[0], { line: 1, column: 1 }).map(cloneValue) : [],
+      elements: args.length === 1 ? toIterableItems(args[0], callLoc).map(cloneValue) : [],
     }))
   );
 
   globals.set(
     "Heap",
-    native("Heap", (args) => {
+    native("Heap", (args, callLoc) => {
       const elements: QValue[] = [];
       if (args.length === 1) {
-        for (const item of toIterableItems(args[0], { line: 1, column: 1 })) {
-          heapPush(elements, cloneValue(item), { line: 1, column: 1 });
+        for (const item of toIterableItems(args[0], callLoc)) {
+          heapPush(elements, cloneValue(item), callLoc);
         }
       }
       return { kind: "Heap", elements };
@@ -196,14 +196,14 @@ export function loadBuiltinModule(
     case "math": {
       const pi = V.double(Math.PI);
       const tau = V.double(Math.PI * 2);
-      globals.set("Ï€", pi);
+      globals.set("π", pi);
       globals.set("pi", pi);
       globals.set("e", V.double(Math.E));
-      globals.set("Ï„", tau);
+      globals.set("τ", tau);
       globals.set("tau", tau);
 
       const u1 = (fnName: string, f: (x: number) => number) =>
-        native(fnName, (args) => V.double(f(numArg(args[0], loc))));
+        native(fnName, (args, callLoc) => V.double(f(numArg(args[0], callLoc))));
 
       globals.set("sin", u1("sin", Math.sin));
       globals.set("cos", u1("cos", Math.cos));
@@ -215,19 +215,19 @@ export function loadBuiltinModule(
       globals.set("ln", u1("ln", Math.log));
       globals.set("log10", u1("log10", Math.log10));
 
-      globals.set("atan2", native("atan2", (args) => V.double(Math.atan2(numArg(args[0], loc), numArg(args[1], loc)))));
-      globals.set("min", native("min", (args) => V.double(Math.min(numArg(args[0], loc), numArg(args[1], loc)))));
-      globals.set("max", native("max", (args) => V.double(Math.max(numArg(args[0], loc), numArg(args[1], loc)))));
+      globals.set("atan2", native("atan2", (args, callLoc) => V.double(Math.atan2(numArg(args[0], callLoc), numArg(args[1], callLoc)))));
+      globals.set("min", native("min", (args, callLoc) => V.double(Math.min(numArg(args[0], callLoc), numArg(args[1], callLoc)))));
+      globals.set("max", native("max", (args, callLoc) => V.double(Math.max(numArg(args[0], callLoc), numArg(args[1], callLoc)))));
 
-      globals.set("floor", native("floor", (args) => V.int(Math.floor(numArg(args[0], loc)))));
-      globals.set("ceil", native("ceil", (args) => V.int(Math.ceil(numArg(args[0], loc)))));
-      globals.set("round", native("round", (args) => V.int(Math.round(numArg(args[0], loc)))));
-      globals.set("gcd", native("gcd", (args) => V.int(gcdInt(intArg(args[0], loc), intArg(args[1], loc)))));
+      globals.set("floor", native("floor", (args, callLoc) => V.int(Math.floor(numArg(args[0], callLoc)))));
+      globals.set("ceil", native("ceil", (args, callLoc) => V.int(Math.ceil(numArg(args[0], callLoc)))));
+      globals.set("round", native("round", (args, callLoc) => V.int(Math.round(numArg(args[0], callLoc)))));
+      globals.set("gcd", native("gcd", (args, callLoc) => V.int(gcdInt(intArg(args[0], callLoc), intArg(args[1], callLoc)))));
       globals.set(
         "lcm",
-        native("lcm", (args) => {
-          const a = Math.abs(intArg(args[0], loc));
-          const b = Math.abs(intArg(args[1], loc));
+        native("lcm", (args, callLoc) => {
+          const a = Math.abs(intArg(args[0], callLoc));
+          const b = Math.abs(intArg(args[1], callLoc));
           if (a === 0 || b === 0) return V.int(0);
           return V.int((a / gcdInt(a, b)) * b);
         })
@@ -238,9 +238,9 @@ export function loadBuiltinModule(
     case "linalg":
       globals.set(
         "identity",
-        native("identity", (args) => {
-          const n = intArg(args[0], loc);
-          if (n <= 0) throw new RuntimeError(`Matrix size must be positive, got ${n}.`, loc, "MathError");
+        native("identity", (args, callLoc) => {
+          const n = intArg(args[0], callLoc);
+          if (n <= 0) throw new RuntimeError(`Matrix size must be positive, got ${n}.`, callLoc, "MathError");
           const data: QValue[] = new Array(n * n);
           for (let r = 0; r < n; r++) {
             for (let c = 0; c < n; c++) data[r * n + c] = V.double(r === c ? 1 : 0);
@@ -250,27 +250,27 @@ export function loadBuiltinModule(
       );
       globals.set(
         "zeros",
-        native("zeros", (args) => {
-          const rows = intArg(args[0], loc);
-          const cols = intArg(args[1], loc);
-          if (rows <= 0 || cols <= 0) throw new RuntimeError("Matrix dimensions must be positive.", loc, "MathError");
+        native("zeros", (args, callLoc) => {
+          const rows = intArg(args[0], callLoc);
+          const cols = intArg(args[1], callLoc);
+          if (rows <= 0 || cols <= 0) throw new RuntimeError("Matrix dimensions must be positive.", callLoc, "MathError");
           return { kind: "Matrix", rows, cols, data: Array.from({ length: rows * cols }, () => V.double(0)) };
         })
       );
       globals.set(
         "ones",
-        native("ones", (args) => {
-          const rows = intArg(args[0], loc);
-          const cols = intArg(args[1], loc);
-          if (rows <= 0 || cols <= 0) throw new RuntimeError("Matrix dimensions must be positive.", loc, "MathError");
+        native("ones", (args, callLoc) => {
+          const rows = intArg(args[0], callLoc);
+          const cols = intArg(args[1], callLoc);
+          if (rows <= 0 || cols <= 0) throw new RuntimeError("Matrix dimensions must be positive.", callLoc, "MathError");
           return { kind: "Matrix", rows, cols, data: Array.from({ length: rows * cols }, () => V.double(1)) };
         })
       );
       globals.set(
         "zeroVec",
-        native("zeroVec", (args) => {
-          const n = intArg(args[0], loc);
-          if (n < 0) throw new RuntimeError(`Vector size cannot be negative, got ${n}.`, loc, "MathError");
+        native("zeroVec", (args, callLoc) => {
+          const n = intArg(args[0], callLoc);
+          if (n < 0) throw new RuntimeError(`Vector size cannot be negative, got ${n}.`, callLoc, "MathError");
           return { kind: "Vector", data: Array.from({ length: n }, () => V.double(0)) };
         })
       );
@@ -296,7 +296,7 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
         return cloneValue(obj);
       });
     case "unwrapOr":
-      return native("unwrapOr", (args) => (obj.kind === "None" ? (cloneValue(args[0]) ?? V.none) : cloneValue(obj)));
+      return native("unwrapOr", (args) => (obj.kind === "None" ? (args[0] ? cloneValue(args[0]) : V.none) : cloneValue(obj)));
     case "toString":
       return V.str(valueToString(obj));
   }

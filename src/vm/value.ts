@@ -1,4 +1,4 @@
-import { Chunk } from "./bytecode.js";
+import { Chunk, SourceLoc } from "./bytecode.js";
 
 export interface UpvalueDesc {
   readonly isLocal: boolean;
@@ -26,7 +26,7 @@ export interface QClass {
   fieldInit?: FunctionProto;
 }
 
-export type NativeFn = (args: readonly QValue[]) => QValue;
+export type NativeFn = (args: readonly QValue[], loc: SourceLoc) => QValue;
 
 export type QValue =
   | { readonly kind: "Int"; readonly value: number }

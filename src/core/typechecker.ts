@@ -1392,6 +1392,7 @@ export class TypeChecker {
       this.tryCatchStack = prevTryStack;
       this.inFinallyDepth = prevFinallyDepth;
       this.currentMethodName = prevMethodName;
+      this.initializingFieldOrder = undefined;
     }
 
     let resolvedThrows = declaredThrows;
@@ -1527,7 +1528,7 @@ export class TypeChecker {
         expectedRet.kind !== "Any" &&
         !(expectedRet.kind === "Primitive" && expectedRet.name === "Void")
       ) {
-        if (!isAssignable(cbType.returnType, expectedRet, this.isSubclass)) {
+        if (!isRepresentationSubtype(cbType.returnType, expectedRet, this.isSubclass)) {
           throw new TypeCheckError(
             `Callback for '${prop}' must return '${typeToString(expectedRet)}', got '${typeToString(cbType.returnType)}'.`,
             expr.token
@@ -2085,6 +2086,7 @@ export class TypeChecker {
                 expr.token
               );
             }
+            if (field.type.throwsType) this.recordThrownError(field.type.throwsType, expr.token);
             this.checkCallArgs(expr.args, field.type.params, expr.object.name.lexeme, expr.token);
             return field.type.returnType;
           }
