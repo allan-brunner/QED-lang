@@ -1392,7 +1392,6 @@ export class TypeChecker {
       this.tryCatchStack = prevTryStack;
       this.inFinallyDepth = prevFinallyDepth;
       this.currentMethodName = prevMethodName;
-      this.initializingFieldOrder = undefined;
     }
 
     let resolvedThrows = declaredThrows;
@@ -3210,6 +3209,14 @@ export class TypeChecker {
       }
     }
 
+    const fn = this.funcStack[this.funcStack.length - 1];
+    if (fn) {
+      if (!isThrowsCompatible(errType, fn.declaredThrows, this.isSubclass)) {
+        fn.unhandledThrows.push({ type: errType, token });
+      }
+      return;
+    }
+
     // Inside a field initializer (cannot declare `throws`)
     if (this.initializingFieldOrder !== undefined) {
       throw new TypeCheckError(
@@ -3219,12 +3226,6 @@ export class TypeChecker {
     }
 
     // Top-level scripts & REPL allow uncaught throws
-    const fn = this.funcStack[this.funcStack.length - 1];
-    if (!fn) return;
-
-    if (!isThrowsCompatible(errType, fn.declaredThrows, this.isSubclass)) {
-      fn.unhandledThrows.push({ type: errType, token });
-    }
   }
 
   private createInitTracker(scope: Scope): InitTracker {
