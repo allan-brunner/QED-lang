@@ -1,5 +1,5 @@
 import { SymbolEntry } from "./scope.js";
-import { Type, Types, isNumeric, optionalOf } from "./types.js";
+import { Type, Types, isNumeric, optionalOf, isOrdered } from "./types.js";
 
 export interface BuiltinMemberInfo {
   readonly name: string;
@@ -163,7 +163,14 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "norm", type: Types.Double, doc: "Euclidean (L2) norm `‖v‖`." },
       { name: "sum", type: objType.element, doc: "Sum of all vector components." },
       { name: "unit", type: vecTarget, doc: "Normalized unit vector `v / ‖v‖`." },
-      { name: "dot", type: fn([vecTarget], isComplex ? Types.Complex : Types.Double), doc: "Dot product with another vector of equal length." }
+      { name: "dot", type: fn([vecTarget], isComplex ? Types.Complex : Types.Double), doc: "Dot product with another vector of equal length." },
+      { name: "map", type: fn([fn([objType.element], Types.Double)], { kind: "Vector", element: Types.Double }), doc: "Returns a new vector by applying numeric `fn` to each element." },
+      { name: "filter", type: fn([fn([objType.element], Types.Boolean)], objType), doc: "Returns a new vector containing elements where `pred(x)` is `true`." },
+      { name: "reduce", type: fn([Types.Any, fn([Types.Any, objType.element], Types.Any)], Types.Any), doc: "Folds vector elements from left to right starting at `initial`." },
+      { name: "any", type: fn([fn([objType.element], Types.Boolean)], Types.Boolean), doc: "Returns `true` if any element satisfies `pred`." },
+      { name: "all", type: fn([fn([objType.element], Types.Boolean)], Types.Boolean), doc: "Returns `true` if every element satisfies `pred`." },
+      { name: "forEach", type: fn([fn([objType.element], Types.Void)], Types.Void), doc: "Invokes `fn` on each element in order." },
+      { name: "appending", type: fn([objType.element], objType), doc: "Returns a new vector with the element appended (works on `const` vectors)." },
     );
   } else if (objType.kind === "Matrix") {
     const isComplex = objType.element.kind === "Primitive" && objType.element.name === "Complex";
@@ -174,7 +181,8 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "transpose", type: objType, doc: "Returns the transposed matrix." },
       { name: "trace", type: objType.element, doc: "Sum of diagonal entries (square matrices only)." },
       { name: "det", type: objType.element, doc: "Determinant (square matrices only)." },
-      { name: "inv", type: { kind: "Matrix", element: isComplex ? Types.Complex : Types.Double }, doc: "Multiplicative inverse `M⁻¹` (non-singular square matrices only)." }
+      { name: "inv", type: { kind: "Matrix", element: isComplex ? Types.Complex : Types.Double }, doc: "Multiplicative inverse `M⁻¹` (non-singular square matrices only)." },
+      { name: "map", type: fn([fn([objType.element], Types.Double)], { kind: "Matrix", element: Types.Double }), doc: "Returns a new matrix by applying numeric `fn` to every cell." },
     );
   } else if (objType.kind === "List") {
     members.push(
@@ -185,7 +193,21 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "push", type: fn([objType.element], Types.Void), doc: "Appends an element to the end of the list.", mutating: true },
       { name: "pop", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the last element, or `None` if empty.", mutating: true },
       { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether the list contains an equal element." },
-      { name: "reverse", type: fn([], objType), doc: "Returns a new list with elements in reverse order." }
+      { name: "reverse", type: fn([], objType), doc: "Returns a new list with elements in reverse order." },
+      { name: "map", type: fn([fn([objType.element], Types.Any)], { kind: "List", element: Types.Any }), doc: "Returns a new list by applying `fn` to each element (`list.map(x => ...)`)." },
+      { name: "flatMap", type: fn([fn([objType.element], { kind: "List", element: Types.Any })], { kind: "List", element: Types.Any }), doc: "Maps each element to a list and flattens the results into one list." },
+      { name: "filter", type: fn([fn([objType.element], Types.Boolean)], objType), doc: "Returns a new list containing only elements where `pred(x)` is `true`." },
+      { name: "reduce", type: fn([Types.Any, fn([Types.Any, objType.element], Types.Any)], Types.Any), doc: "Folds elements from left to right starting at `initial` (`list.reduce(0, (acc, x) => acc + x)`)." },
+      { name: "any", type: fn([fn([objType.element], Types.Boolean)], Types.Boolean), doc: "Returns `true` if any element satisfies `pred`." },
+      { name: "all", type: fn([fn([objType.element], Types.Boolean)], Types.Boolean), doc: "Returns `true` if every element satisfies `pred`." },
+      { name: "find", type: fn([fn([objType.element], Types.Boolean)], optionalOf(objType.element)), doc: "Returns the first element satisfying `pred`, or `None`." },
+      { name: "forEach", type: fn([fn([objType.element], Types.Void)], Types.Void), doc: "Invokes `fn` on each element in order." },
+      { name: "appending", type: fn([objType.element], objType), doc: "Returns a new list with the element appended (works on `const` lists)." },
+      { name: "concat", type: fn([objType], objType), doc: "Returns a new list concatenating this list with `other`." },
+      ...(isOrdered(objType.element)
+        ? [{ name: "sorted", type: fn([], objType), doc: "Returns a new list sorted in ascending order." }]
+        : []),
+      { name: "sortedBy", type: fn([fn([objType.element, objType.element], Types.Boolean)], objType), doc: "Returns a new list sorted using comparator `before(a, b)`." },
     );
   } else if (objType.kind === "Set") {
     members.push(
@@ -193,7 +215,12 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "isEmpty", type: Types.Boolean, doc: "True if the set is empty." },
       { name: "add", type: fn([objType.element], Types.Void), doc: "Inserts an element into the set.", mutating: true },
       { name: "remove", type: fn([objType.element], Types.Boolean), doc: "Removes an element and returns `true` if it was present.", mutating: true },
-      { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether the element is in the set." }
+      { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether the element is in the set." },
+      { name: "map", type: fn([fn([objType.element], Types.Any)], { kind: "Set", element: Types.Any }), doc: "Returns a new set by applying `fn` to each element." },
+      { name: "filter", type: fn([fn([objType.element], Types.Boolean)], objType), doc: "Returns a new set containing elements where `pred(x)` is `true`." },
+      { name: "any", type: fn([fn([objType.element], Types.Boolean)], Types.Boolean), doc: "Returns `true` if any element satisfies `pred`." },
+      { name: "all", type: fn([fn([objType.element], Types.Boolean)], Types.Boolean), doc: "Returns `true` if every element satisfies `pred`." },
+      { name: "forEach", type: fn([fn([objType.element], Types.Void)], Types.Void), doc: "Invokes `fn` on each element." },
     );
   } else if (objType.kind === "Deque") {
     members.push(

@@ -27,6 +27,7 @@ interface BinaryOpInfo {
 
 export class Parser {
   private current = 0;
+  private allowLambda = true;
 
   constructor(private readonly tokens: readonly Token[]) { }
 
@@ -37,6 +38,16 @@ export class Parser {
 
   private peekNext(): Token {
     return this.tokens[this.current + 1] ?? this.tokens[this.tokens.length - 1];
+  }
+
+  private withLambdaAllowed<T>(allowed: boolean, fn: () => T): T {
+    const prev = this.allowLambda;
+    this.allowLambda = allowed;
+    try {
+      return fn();
+    } finally {
+      this.allowLambda = prev;
+    }
   }
 
   private previous(): Token {
@@ -250,14 +261,14 @@ export class Parser {
     const hasParens = this.match(TokenType.LEFT_PAREN);
     if (hasParens) {
       if (!this.match(TokenType.RIGHT_PAREN)) {
-        params = this.parseExprWhile((): FuncParam => {
+        params = this.withLambdaAllowed(true, () => this.parseExprWhile((): FuncParam => {
           const name = this.consume(TokenType.IDENT, "Expected identifier for function parameter name.");
           let typeAnnotation: TypeNode | undefined;
           if (this.match(TokenType.COLON)) {
             typeAnnotation = this.parseType();
           }
           return { name, typeAnnotation }
-        }, TokenType.COMMA);
+        }, TokenType.COMMA));
         this.consume(TokenType.RIGHT_PAREN, "Expected ')' after function parameters list.");
       }
     }
@@ -464,7 +475,7 @@ export class Parser {
 
   private parseBlock(): Expr {
     const token = this.previous();
-    return this.parseBlockBody(token);
+    return this.withLambdaAllowed(true, () => this.parseBlockBody(token));
   }
 
   public parseExpression(): Expr {
@@ -472,6 +483,11 @@ export class Parser {
   }
 
   private parseAssignment(): Expr {
+    if (this.allowLambda) {
+      const lambda = this.tryParseLambda();
+      if (lambda) return lambda;
+    }
+
     let expr = this.parseTernary();
 
     if (this.match(TokenType.EQUAL)) {
@@ -490,6 +506,75 @@ export class Parser {
     }
 
     return expr;
+  }
+
+  private tryParseLambda(): Expr | undefined {
+    if (
+      (this.check(TokenType.IDENT) || this.check(TokenType.UNDERLINE)) &&
+      this.peekNext().type === TokenType.FAT_ARROW
+    ) {
+      const name = this.advance();
+      const arrow = this.advance();
+      const body = this.match(TokenType.LEFT_BRACE)
+        ? this.parseBlock()
+        : this.parseAssignment();
+      return { kind: "Lambda", params: [{ name }], body, token: arrow };
+    }
+
+    if (!this.check(TokenType.LEFT_PAREN)) return undefined;
+
+    const saved = this.current;
+    let params: FuncParam[] = [];
+    let returnType: TypeNode | undefined;
+    let throwsType: TypeNode | undefined;
+    let arrow: Token;
+
+    try {
+      this.advance();
+      if (!this.check(TokenType.RIGHT_PAREN)) {
+        do {
+          if (!this.check(TokenType.IDENT) && !this.check(TokenType.UNDERLINE)) {
+            this.current = saved;
+            return undefined;
+          }
+          const name = this.advance();
+          let typeAnnotation: TypeNode | undefined;
+          if (this.match(TokenType.COLON)) {
+            typeAnnotation = this.parseType();
+          }
+          params.push({ name, typeAnnotation });
+        } while (this.match(TokenType.COMMA));
+      }
+
+      if (!this.match(TokenType.RIGHT_PAREN)) {
+        this.current = saved;
+        return undefined;
+      }
+
+      if (this.match(TokenType.COLON)) {
+        returnType = this.parseType();
+      }
+      if (this.match(TokenType.THROWS)) {
+        throwsType = this.parseType();
+      }
+      if (!this.match(TokenType.FAT_ARROW)) {
+        this.current = saved;
+        return undefined;
+      }
+      arrow = this.previous();
+    } catch (err) {
+      if (err instanceof ParseError) {
+        this.current = saved;
+        return undefined;
+      }
+      throw err;
+    }
+
+    const body = this.match(TokenType.LEFT_BRACE)
+      ? this.parseBlock()
+      : this.parseAssignment();
+
+    return { kind: "Lambda", params, returnType, throwsType, body, token: arrow };
   }
 
   private parseTernary(): Expr {
@@ -650,7 +735,7 @@ export class Parser {
         const token = this.previous();
         let params: Expr[] = [];
         if (!this.check(TokenType.RIGHT_PAREN)) {
-          params = this.parseExprWhile(() => this.parseExpression(), TokenType.COMMA);
+          params = this.withLambdaAllowed(true, () => this.parseExprWhile(() => this.parseExpression(), TokenType.COMMA));
         }
         this.consume(TokenType.RIGHT_PAREN, "Expected ')' after arguments.");
         expr = { kind: "FunctionCall", object: expr, args: params, token };
@@ -672,7 +757,7 @@ export class Parser {
             this.consume(TokenType.RIGHT_BRACKET, "Expected ']' after slice.");
             expr = { kind: "Slicing", object: expr, start: first, end, token };
           } else {
-            const indexes = this.parseExprWhile(() => this.parseExpression(), TokenType.COMMA, first);
+            const indexes = this.withLambdaAllowed(true, () => this.parseExprWhile(() => this.parseExpression(), TokenType.COMMA, first));
             this.consume(TokenType.RIGHT_BRACKET, "Expected ']' after index.");
             expr = { kind: "Index", object: expr, indexes, token };
           }
@@ -701,7 +786,7 @@ export class Parser {
 
   private parseIfExpr(): Expr {
     const token = this.previous();
-    const condition = this.parseExpression();
+    const condition = this.withLambdaAllowed(false, () => this.parseExpression());
 
     let success: Expr;
     if (this.match(TokenType.LEFT_BRACE)) {
@@ -729,7 +814,7 @@ export class Parser {
   private parseMatchPattern(): Expr {
     if (this.match(TokenType.MINUS, TokenType.PLUS)) {
       const operator = this.previous();
-      return { kind: "Unary", operator, operand: this.parsePrimary() };
+      return { kind: "Unary", operator, operand: this.withLambdaAllowed(false, () => this.parsePrimary()) };
     }
     return this.parsePrimary();
   }
@@ -898,7 +983,7 @@ export class Parser {
     }
 
     if (this.match(TokenType.LEFT_PAREN)) {
-      const expr = this.parseExpression();
+      const expr = this.withLambdaAllowed(true, () => this.parseExpression());
       this.consume(TokenType.RIGHT_PAREN, "Expected ')' after expression.");
       return { kind: "Grouping", expr };
     }
@@ -909,7 +994,7 @@ export class Parser {
 
     if (this.match(TokenType.WHILE)) {
       const token = this.previous();
-      const condition = this.parseExpression();
+      const condition = this.withLambdaAllowed(false, () => this.parseExpression());
       let block: Expr;
       if (this.match(TokenType.LEFT_BRACE)) {
         block = this.parseBlock()
@@ -929,7 +1014,7 @@ export class Parser {
       const identifier = this.previous();
 
       this.consume(TokenType.IN, "Expected 'in' after identifier in for expression.");
-      const expr = this.parseExpression();
+      const expr = this.withLambdaAllowed(false, () => this.parseExpression());
       let block: Expr;
       if (this.match(TokenType.LEFT_BRACE)) {
         block = this.parseBlock()
@@ -961,7 +1046,7 @@ export class Parser {
       const token = this.previous();
       let elements: Expr[] = [];
       if (!this.match(TokenType.RIGHT_BRACKET)) {
-        const first = this.parseExpression();
+        const first = this.withLambdaAllowed(true, () => this.parseExpression());
         if (this.match(TokenType.TO, TokenType.UNTIL)) {
           const inclusive = this.previous().type === TokenType.TO;
           const last = this.parseExpression();

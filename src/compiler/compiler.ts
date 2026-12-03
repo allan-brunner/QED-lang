@@ -287,6 +287,38 @@ export class Compiler {
     };
   }
 
+  private compileLambdaProto(
+    expr: Extract<Expr, { kind: "Lambda" }>
+  ): FunctionProto {
+    const fnType = this.root.exprTypes?.get(expr);
+    const returnTag =
+      fnType?.kind === "Function"
+        ? numericTagFromType(fnType.returnType)
+        : numericTagOf(expr.returnType);
+    const child = new Compiler(this, returnTag, this.superClassName);
+    const loc = locOf(expr.token);
+
+    expr.params.forEach((param, i) => {
+      const paramType = fnType?.kind === "Function" ? fnType.params[i] : undefined;
+      const tag = numericTagFromType(paramType) ?? numericTagOf(param.typeAnnotation);
+      const localName = param.name.type === TokenType.UNDERLINE ? "" : param.name.lexeme;
+      child.declareLocal(localName, tag);
+    });
+
+    child.compileExpr(expr.body);
+    child.emitNumericCast(child.returnNumericTag, loc);
+    child.chunk.emitOp(OpCode.RETURN, loc);
+
+    return {
+      name: "<lambda>",
+      arity: expr.params.length,
+      hasParens: true,
+      localCount: child.nextLocalSlot,
+      chunk: child.chunk,
+      upvalues: child.upvalues,
+    };
+  }
+
   private compileFieldInitProto(
     stmt: Extract<Stmt, { kind: "ClassDecl" }>
   ): FunctionProto | undefined {
@@ -1222,6 +1254,13 @@ export class Compiler {
         } else {
           this.chunk.emitOpU8(OpCode.CALL, expr.args.length, loc);
         }
+        return;
+      }
+
+      case "Lambda": {
+        const proto = this.compileLambdaProto(expr);
+        const idx = this.chunk.addConstant({ kind: "Function", proto, upvalues: [] });
+        this.chunk.emitOpU16(OpCode.CLOSURE, idx, locOf(expr.token));
         return;
       }
 

@@ -61,6 +61,9 @@ export function isRepresentationSubtype(
   target: Type,
   isSubclass?: SubclassChecker
 ): boolean {
+  if (target.kind === "Any") {
+    return !(source.kind === "Primitive" && source.name === "Void");
+  }
   if (source.kind === "Primitive" && source.name === "Never") return true;
   if (typeEquals(source, target)) return true;
 

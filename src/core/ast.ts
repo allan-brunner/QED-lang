@@ -68,6 +68,14 @@ export type Expr =
   | { readonly kind: "For"; readonly identifier: Token; readonly expr: Expr; readonly block: Expr; readonly token: Token }
   | { readonly kind: "Match"; readonly expr: Expr; readonly arms: readonly { readonly patterns: readonly Expr[]; readonly success: Expr }[]; readonly token: Token }
   | { readonly kind: "Try"; readonly body: Expr; readonly catches: readonly CatchArm[]; readonly finallyBlock?: Expr; readonly token: Token }
+  | {
+    readonly kind: "Lambda";
+    readonly params: readonly FuncParam[];
+    readonly returnType?: TypeNode;
+    readonly throwsType?: TypeNode;
+    readonly body: Expr;
+    readonly token: Token;
+  }
 
   // Assign expression
   | { readonly kind: "Assign"; readonly target: Expr; readonly value: Expr; readonly token: Token }

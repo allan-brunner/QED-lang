@@ -1252,7 +1252,6 @@ export class TypeChecker {
     kind: "List" | "Set",
     token: Token
   ): Type {
-    // Contextual mode: validate each element directly against the expected element type
     if (expectedElem) {
       for (const el of elements) {
         const elType = this.checkExpr(el, expectedElem);
@@ -1267,7 +1266,6 @@ export class TypeChecker {
       return expectedElem;
     }
 
-    // Inference mode: fold elements with commonType()
     let acc: Type | undefined;
     let elTypes: Type[] = [];
     for (const el of elements) {
@@ -1314,6 +1312,343 @@ export class TypeChecker {
       }
       this.recordCoercion(args[i], argType, expectedParams[i]);
     }
+  }
+
+  private checkLambda(
+    expr: Extract<Expr, { kind: "Lambda" }>,
+    expected?: Type
+  ): Type {
+    const expectedTarget = unwrapOptional(expected);
+    const expectedFn = expectedTarget?.kind === "Function" ? expectedTarget : undefined;
+
+    if (expectedFn && expectedFn.params.length !== expr.params.length) {
+      throw new TypeCheckError(
+        `Lambda expects ${expr.params.length} parameter(s), but context requires ${expectedFn.params.length}.`,
+        expr.token
+      );
+    }
+
+    const paramTypes: Type[] = expr.params.map((p, i) => {
+      if (p.typeAnnotation) return this.resolveTypeNode(p.typeAnnotation);
+      if (expectedFn) return expectedFn.params[i];
+      throw new TypeCheckError(
+        `Cannot infer type of lambda parameter '${p.name.lexeme}'; add a type annotation or provide contextual type.`,
+        p.name
+      );
+    });
+
+    const explicitReturn = expr.returnType
+      ? this.resolveTypeNode(expr.returnType, true)
+      : undefined;
+    const targetReturn =
+      explicitReturn ??
+      (expectedFn && expectedFn.returnType.kind !== "Any"
+        ? expectedFn.returnType
+        : undefined);
+    const declaredThrows = expr.throwsType
+      ? this.resolveErrorType(expr.throwsType)
+      : undefined;
+
+    const prevScope = this.scope;
+    const prevMethodName = this.currentMethodName;
+    const prevLoops = this.loopStack;
+    const prevTryStack = this.tryCatchStack;
+    const prevFinallyDepth = this.inFinallyDepth;
+
+    this.scope = new Scope(prevScope);
+    this.currentMethodName = prevMethodName ? "<closure>" : undefined;
+    this.loopStack = [];
+    this.tryCatchStack = [];
+    this.inFinallyDepth = 0;
+
+    const fnCtx: FuncContext = {
+      declaredReturn: targetReturn,
+      declaredThrows,
+      inferredReturns: [],
+      unhandledThrows: [],
+    };
+    this.funcStack.push(fnCtx);
+
+    let bodyType: Type;
+    try {
+      expr.params.forEach((param, i) => {
+        if (param.name.type !== TokenType.UNDERLINE) {
+          if (!this.scope.define(param.name.lexeme, { type: paramTypes[i], isConst: true })) {
+            throw new TypeCheckError(`Duplicate parameter '${param.name.lexeme}'.`, param.name);
+          }
+          this.recordHover(
+            param.name,
+            "parameter",
+            `${param.name.lexeme}: ${typeToString(paramTypes[i])}`
+          );
+        }
+      });
+
+      bodyType = this.checkExpr(expr.body, targetReturn);
+    } finally {
+      this.funcStack.pop();
+      this.scope = prevScope;
+      this.loopStack = prevLoops;
+      this.tryCatchStack = prevTryStack;
+      this.inFinallyDepth = prevFinallyDepth;
+      this.currentMethodName = prevMethodName;
+    }
+
+    let resolvedThrows = declaredThrows;
+    if (fnCtx.unhandledThrows.length > 0) {
+      let combinedName: string | undefined =
+        declaredThrows?.kind === "Class" ? declaredThrows.name : undefined;
+      for (const u of fnCtx.unhandledThrows) {
+        if (u.type.kind === "Class") {
+          combinedName = combinedName
+            ? this.commonClassAncestor(combinedName, u.type.name)
+            : u.type.name;
+        }
+      }
+      const lcaType: Type = { kind: "Class", name: combinedName ?? "Error" };
+      if (declaredThrows) {
+        for (const u of fnCtx.unhandledThrows) {
+          this.diagnostics.push(
+            new TypeCheckError(
+              `Unhandled error '${typeToString(u.type)}': lambda only declares 'throws ${typeToString(declaredThrows)}'. Catch it or declare 'throws ${typeToString(lcaType)}'.`,
+              u.token
+            ).toDiagnostic()
+          );
+        }
+      } else {
+        resolvedThrows = lcaType;
+      }
+    }
+
+    let finalReturn: Type;
+    if (targetReturn) {
+      if (
+        !(targetReturn.kind === "Primitive" && targetReturn.name === "Void" && !explicitReturn)
+      ) {
+        if (!isAssignable(bodyType, targetReturn, this.isSubclass)) {
+          throw new TypeCheckError(
+            `Lambda return type '${typeToString(bodyType)}' is not assignable to '${typeToString(targetReturn)}'.`,
+            expr.token
+          );
+        }
+        this.recordCoercion(expr.body, bodyType, targetReturn);
+      }
+      finalReturn = targetReturn;
+    } else {
+      const allReturns = [...fnCtx.inferredReturns];
+      if (!(bodyType.kind === "Primitive" && bodyType.name === "Never")) {
+        allReturns.push({ expr: expr.body, type: bodyType });
+      }
+
+      finalReturn = Types.Void;
+      if (allReturns.length > 0) {
+        finalReturn = allReturns[0].type;
+        for (let i = 1; i < allReturns.length; i++) {
+          const merged = commonType(
+            finalReturn,
+            allReturns[i].type,
+            this.isSubclass,
+            this.commonClassAncestor
+          );
+          if (!merged) {
+            throw new TypeCheckError(
+              `Incompatible return types in lambda: '${typeToString(finalReturn)}' and '${typeToString(allReturns[i].type)}'.`,
+              expr.token
+            );
+          }
+          finalReturn = merged;
+        }
+      }
+      for (const ret of allReturns) {
+        if (ret.expr) this.recordCoercion(ret.expr, ret.type, finalReturn);
+      }
+    }
+
+    return {
+      kind: "Function",
+      params: paramTypes,
+      returnType: finalReturn,
+      hasParens: true,
+      ...(resolvedThrows ? { throwsType: resolvedThrows } : {}),
+    };
+  }
+
+  private checkHigherOrderMethodCall(
+    objType: Type,
+    expr: Extract<Expr, { kind: "FunctionCall" }>,
+    expected?: Type
+  ): Type | undefined {
+    if (expr.object.kind !== "MemberAccess") return undefined;
+    const prop = expr.object.name.lexeme;
+    const isColl =
+      objType.kind === "List" ||
+      objType.kind === "Vector" ||
+      objType.kind === "Matrix" ||
+      objType.kind === "Set";
+    if (!isColl) return undefined;
+
+    const builtinInfo = lookupBuiltinMemberInfo(objType, prop);
+    if (!builtinInfo) return undefined;
+
+    const elemType = objType.element;
+    const checkCallback = (
+      cbExpr: Expr,
+      expectedParams: readonly Type[],
+      expectedRet: Type
+    ): Extract<Type, { kind: "Function" }> => {
+      const ctxFn: Type = {
+        kind: "Function",
+        params: expectedParams,
+        returnType: expectedRet,
+        hasParens: true,
+      };
+      const cbType = this.checkExpr(cbExpr, ctxFn);
+      if (cbType.kind !== "Function") {
+        throw new TypeCheckError(
+          `Method '${prop}' expects a function callback, got '${typeToString(cbType)}'.`,
+          expr.token
+        );
+      }
+      if (cbType.params.length !== expectedParams.length) {
+        throw new TypeCheckError(
+          `Callback for '${prop}' must take ${expectedParams.length} parameter(s), got ${cbType.params.length}.`,
+          expr.token
+        );
+      }
+      for (let i = 0; i < expectedParams.length; i++) {
+        if (!isRepresentationSubtype(expectedParams[i], cbType.params[i], this.isSubclass)) {
+          throw new TypeCheckError(
+            `Callback parameter ${i + 1} of '${prop}' expects '${typeToString(cbType.params[i])}', incompatible with '${typeToString(expectedParams[i])}'.`,
+            expr.token
+          );
+        }
+      }
+      if (
+        expectedRet.kind !== "Any" &&
+        !(expectedRet.kind === "Primitive" && expectedRet.name === "Void")
+      ) {
+        if (!isAssignable(cbType.returnType, expectedRet, this.isSubclass)) {
+          throw new TypeCheckError(
+            `Callback for '${prop}' must return '${typeToString(expectedRet)}', got '${typeToString(cbType.returnType)}'.`,
+            expr.token
+          );
+        }
+      }
+      if (cbType.throwsType) {
+        this.recordThrownError(cbType.throwsType, expr.token);
+      }
+      return cbType;
+    };
+
+    const recordMethodHover = (sig: string): void => {
+      this.recordHover(expr.object.kind === "MemberAccess" ? expr.object.name : expr.token, "method", sig, builtinInfo.doc);
+    };
+
+    if (prop === "map") {
+      if (expr.args.length !== 1) {
+        throw new TypeCheckError(`Expected 1 argument for 'map', got ${expr.args.length}.`, expr.token);
+      }
+      const target = unwrapOptional(expected);
+      const expectedOutElem =
+        target && target.kind === objType.kind ? target.element : Types.Any;
+      const cb = checkCallback(expr.args[0], [elemType], expectedOutElem);
+      const outElem = cb.returnType;
+      if (outElem.kind === "Primitive" && outElem.name === "Void") {
+        throw new TypeCheckError(`Callback for 'map' cannot return 'Void'; use 'forEach' instead.`, expr.token);
+      }
+      if ((objType.kind === "Vector" || objType.kind === "Matrix") && !isNumeric(outElem)) {
+        throw new TypeCheckError(
+          `'${objType.kind}.map' callback must return a numeric type, got '${typeToString(outElem)}'.`,
+          expr.token
+        );
+      }
+      const ret: Type = { kind: objType.kind, element: outElem };
+      if (objType.kind === "Vector" && outElem.kind === "Primitive" && !typeEquals(outElem, elemType)) {
+        this.coercions.set(expr, outElem.name as NumericPrimitiveName);
+      }
+      recordMethodHover(`${typeToString(objType)}.map((${typeToString(elemType)}) -> ${typeToString(outElem)}): ${typeToString(ret)}`);
+      return ret;
+    }
+
+    if (prop === "flatMap" && objType.kind === "List") {
+      if (expr.args.length !== 1) {
+        throw new TypeCheckError(`Expected 1 argument for 'flatMap', got ${expr.args.length}.`, expr.token);
+      }
+      const target = unwrapOptional(expected);
+      const expectedOut = target?.kind === "List" ? target : Types.Any;
+      const cb = checkCallback(expr.args[0], [elemType], expectedOut);
+      if (cb.returnType.kind !== "List") {
+        throw new TypeCheckError(
+          `Callback for 'flatMap' must return a List, got '${typeToString(cb.returnType)}'.`,
+          expr.token
+        );
+      }
+      recordMethodHover(`${typeToString(objType)}.flatMap((${typeToString(elemType)}) -> ${typeToString(cb.returnType)}): ${typeToString(cb.returnType)}`);
+      return cb.returnType;
+    }
+
+    if (prop === "reduce" && (objType.kind === "List" || objType.kind === "Vector")) {
+      if (expr.args.length !== 2) {
+        throw new TypeCheckError(`Expected 2 arguments for 'reduce(initial, fn)', got ${expr.args.length}.`, expr.token);
+      }
+      const initType = this.checkExpr(expr.args[0], expected);
+      let accType = initType;
+      if (expected && isAssignable(initType, expected, this.isSubclass)) {
+        accType = expected;
+        this.recordCoercion(expr.args[0], initType, accType);
+      }
+      const cb = checkCallback(expr.args[1], [accType, elemType], accType);
+      recordMethodHover(`${typeToString(objType)}.reduce(${typeToString(accType)}, (${typeToString(accType)}, ${typeToString(elemType)}) -> ${typeToString(accType)}): ${typeToString(cb.returnType)}`);
+      return accType;
+    }
+
+    if (prop === "filter" && (objType.kind === "List" || objType.kind === "Vector" || objType.kind === "Set")) {
+      if (expr.args.length !== 1) {
+        throw new TypeCheckError(`Expected 1 argument for 'filter', got ${expr.args.length}.`, expr.token);
+      }
+      checkCallback(expr.args[0], [elemType], Types.Boolean);
+      recordMethodHover(`${typeToString(objType)}.filter((${typeToString(elemType)}) -> Boolean): ${typeToString(objType)}`);
+      return objType;
+    }
+
+    if ((prop === "any" || prop === "all") && (objType.kind === "List" || objType.kind === "Vector" || objType.kind === "Set")) {
+      if (expr.args.length !== 1) {
+        throw new TypeCheckError(`Expected 1 argument for '${prop}', got ${expr.args.length}.`, expr.token);
+      }
+      checkCallback(expr.args[0], [elemType], Types.Boolean);
+      recordMethodHover(`${typeToString(objType)}.${prop}((${typeToString(elemType)}) -> Boolean): Boolean`);
+      return Types.Boolean;
+    }
+
+    if (prop === "find" && objType.kind === "List") {
+      if (expr.args.length !== 1) {
+        throw new TypeCheckError(`Expected 1 argument for 'find', got ${expr.args.length}.`, expr.token);
+      }
+      checkCallback(expr.args[0], [elemType], Types.Boolean);
+      const ret = optionalOf(elemType);
+      recordMethodHover(`${typeToString(objType)}.find((${typeToString(elemType)}) -> Boolean): ${typeToString(ret)}`);
+      return ret;
+    }
+
+    if (prop === "forEach" && (objType.kind === "List" || objType.kind === "Vector" || objType.kind === "Set")) {
+      if (expr.args.length !== 1) {
+        throw new TypeCheckError(`Expected 1 argument for 'forEach', got ${expr.args.length}.`, expr.token);
+      }
+      checkCallback(expr.args[0], [elemType], Types.Void);
+      recordMethodHover(`${typeToString(objType)}.forEach((${typeToString(elemType)}) -> Void): Void`);
+      return Types.Void;
+    }
+
+    if (prop === "sortedBy" && objType.kind === "List") {
+      if (expr.args.length !== 1) {
+        throw new TypeCheckError(`Expected 1 argument for 'sortedBy', got ${expr.args.length}.`, expr.token);
+      }
+      checkCallback(expr.args[0], [elemType, elemType], Types.Boolean);
+      recordMethodHover(`${typeToString(objType)}.sortedBy((${typeToString(elemType)}, ${typeToString(elemType)}) -> Boolean): ${typeToString(objType)}`);
+      return objType;
+    }
+
+    return undefined;
   }
 
   private makeUnaryCollection(
@@ -1755,6 +2090,8 @@ export class TypeChecker {
           }
           const objType = this.checkExpr(expr.object.object);
           const prop = expr.object.name.lexeme;
+          const hoResult = this.checkHigherOrderMethodCall(objType, expr, expected);
+          if (hoResult) return hoResult;
           if (objType.kind === "Class" && !this.lookupField(objType.name, prop)) {
             const methods = this.lookupMethods(objType.name, prop);
             const callable = methods.filter((m) => m.hasParens);
@@ -1843,6 +2180,10 @@ export class TypeChecker {
         }
         this.checkCallArgs(expr.args, callee.params, "function", expr.token);
         return callee.returnType;
+      }
+
+      case "Lambda": {
+        return this.checkLambda(expr, expected);
       }
 
       case "Assign": {
@@ -2747,6 +3088,15 @@ export class TypeChecker {
         `${typeToString(objType)}.${prop}: ${typeToString(builtinInfo.type)}`,
         builtinInfo.doc
       );
+      if (
+        (prop === "map" || prop === "flatMap" || prop === "reduce") &&
+        (objType.kind === "List" || objType.kind === "Vector" || objType.kind === "Matrix" || objType.kind === "Set")
+      ) {
+        throw new TypeCheckError(
+          `Generic method '${prop}' must be called directly (e.g. 'xs.${prop}(...)').`,
+          expr.name
+        );
+      }
       return builtinInfo.type;
     }
 
