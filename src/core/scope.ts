@@ -3,6 +3,7 @@ import { Type } from "./types.js";
 export interface FuncOverload {
   readonly params: readonly Type[];
   returnType?: Type;
+  readonly throwsType?: Type;
   readonly hasParens: boolean;
   readonly mangledName: string;
   readonly doc?: string;

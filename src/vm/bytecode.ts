@@ -77,6 +77,10 @@ export enum OpCode {
   JUMP_IF_FALSE,      // [u16 offset]          if (!pop()) ip += offset
   JUMP_IF_TRUE,       // [u16 offset]          if (pop())  ip += offset
   LOOP,               // [u16 offset]          ip -= offset
+  PUSH_HANDLER,       // [u16 jumpOffset]      push exception handler pointing to ip + offset
+  POP_HANDLER,        // []                    pop innermost exception handler
+  THROW,              // []                    pop Error instance and unwind to nearest handler
+  IS_INSTANCE,        // []                    pop Class, val -> push Boolean (val instanceof Class)
 
   // Collections, vectors and matrices
   BUILD_LIST,         // [u16 count]           pop count items -> push List
@@ -178,6 +182,10 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.JUMP_IF_FALSE]: { name: "JUMP_IF_FALSE", operands: "jump16" },
   [OpCode.JUMP_IF_TRUE]: { name: "JUMP_IF_TRUE", operands: "jump16" },
   [OpCode.LOOP]: { name: "LOOP", operands: "loop16" },
+  [OpCode.PUSH_HANDLER]: { name: "PUSH_HANDLER", operands: "jump16" },
+  [OpCode.POP_HANDLER]: { name: "POP_HANDLER", operands: "none" },
+  [OpCode.THROW]: { name: "THROW", operands: "none" },
+  [OpCode.IS_INSTANCE]: { name: "IS_INSTANCE", operands: "none" },
 
   [OpCode.BUILD_LIST]: { name: "BUILD_LIST", operands: "u16" },
   [OpCode.BUILD_RANGE]: { name: "BUILD_RANGE", operands: "u8" },

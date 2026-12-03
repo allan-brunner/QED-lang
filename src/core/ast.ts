@@ -2,7 +2,7 @@ import { Token } from "./token.js";
 
 export type TypeNode =
   | { readonly kind: "NamedType"; readonly name: Token; readonly typeParams?: readonly TypeNode[]; readonly optional: boolean }
-  | { readonly kind: "FuncType"; readonly params: readonly TypeNode[]; readonly returnType: TypeNode; readonly optional: boolean }
+  | { readonly kind: "FuncType"; readonly params: readonly TypeNode[]; readonly returnType: TypeNode; readonly throwsType?: TypeNode; readonly optional: boolean }
   ;
 
 export interface FuncParam {
@@ -10,10 +10,18 @@ export interface FuncParam {
   readonly typeAnnotation?: TypeNode;
 }
 
+export interface CatchArm {
+  readonly binding?: Token;
+  readonly errorType?: TypeNode;
+  readonly body: Expr;
+  readonly token: Token;
+}
+
 export type Stmt =
   | { readonly kind: "ImportDecl"; readonly path: Token }
   | { readonly kind: "ClassDecl"; readonly docComment?: string; readonly identifier: Token; readonly inherits?: Token; readonly members: readonly Stmt[]; }
-  | { readonly kind: "FuncDecl"; readonly docComment?: string; readonly identifier: Token; readonly hasParens: boolean; readonly params: readonly FuncParam[]; readonly returnType?: TypeNode; readonly body: Expr; }
+  | { readonly kind: "FuncDecl"; readonly docComment?: string; readonly identifier: Token; readonly hasParens: boolean; readonly params: readonly FuncParam[]; readonly returnType?: TypeNode; readonly throwsType?: TypeNode; readonly body: Expr; }
+  | { readonly kind: "ThrowStmt"; readonly value: Expr; readonly token: Token }
   | { readonly kind: "ContinueStmt"; readonly token: Token }
   | { readonly kind: "BreakStmt"; readonly returned?: Expr; readonly token: Token }
   | { readonly kind: "ReturnStmt"; readonly returned?: Expr; readonly token: Token }
@@ -59,6 +67,7 @@ export type Expr =
   | { readonly kind: "While"; readonly condition: Expr; readonly block: Expr; readonly token: Token }
   | { readonly kind: "For"; readonly identifier: Token; readonly expr: Expr; readonly block: Expr; readonly token: Token }
   | { readonly kind: "Match"; readonly expr: Expr; readonly arms: readonly { readonly patterns: readonly Expr[]; readonly success: Expr }[]; readonly token: Token }
+  | { readonly kind: "Try"; readonly body: Expr; readonly catches: readonly CatchArm[]; readonly finallyBlock?: Expr; readonly token: Token }
 
   // Assign expression
   | { readonly kind: "Assign"; readonly target: Expr; readonly value: Expr; readonly token: Token }

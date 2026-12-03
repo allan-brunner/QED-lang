@@ -9,6 +9,7 @@ Statement      = VarDecl
                | ContinueStmt
                | BreakStmt
                | ReturnStmt
+               | ThrowStmt
                | ExprStmt ;
 
 ImportDecl     = "import" STRING_LIT ";" ;
@@ -17,7 +18,7 @@ ClassDecl      = "class" IDENT [ "inherits" IDENT ] "{" { ClassMember } "}" ;
 ClassMember    = VarDecl | FuncDecl ;
 
 FuncDecl       = "func" IDENT [ "(" [ FuncParam { "," FuncParam } ] ")" ]
-                 [ ":" Type ]
+                 [ ":" Type ] [ "throws" Type ]
                  ( Block | "=>" Expr ";" ) ;
 FuncParam      = IDENT [ ":" Type ] ;
 
@@ -26,27 +27,29 @@ VarDecl        = ( "let" | "const" ) IDENT [ ":" Type ] "=" Expr ";" ;
 ContinueStmt   = "continue" ";" ;
 BreakStmt      = "break" [ Expr ] ";" ;
 ReturnStmt     = "return" [ Expr ] ";" ;
+ThrowStmt      = "throw" Expr ";" ;
 
 (* Top-level ExprStmts require ";" unless block-ended or at EOF.
    Inside a Block, the first semicolon-less non-block ExprStmt (or trailing
    semicolon-less block-ended ExprStmt) becomes the block's implicit return;
-   any statements after a return/break/continue/implicit return are unreachable. *)
+   any statements after a return/break/continue/throw/implicit return are unreachable. *)
 ExprStmt       = Expr [ ";" ] ;
 ```
 ## Type annotations
 ```ebnf
 Type           = BaseType [ "?" ] ;
 
-BaseType       = "(" [ Type { "," Type } ] ")" "->" Type
+BaseType       = "(" [ Type { "," Type } ] ")" "->" Type [ "throws" Type ]
                | "(" Type ")"
                | "Map" [ "<" Type "," Type ">" ]
-               | ( "List" | "Set" | "Deque" | "Heap" ) [ "<" Type ">" ]
+               | ( "List" | "Set" | "Deque" | "Heap" | "Vector" | "Matrix" ) [ "<" Type ">" ]
                | PrimitiveType
                | "None"
-               | IDENT ;
+               | "Void"                                 (* return types only; cannot be optional *)
+               | IDENT ;                                (* user classes & Error / MathError / BoundsError / ValueError *)
 
 PrimitiveType  = "Boolean" | "Int" | "BigInt" | "Float" | "Double"
-               | "String" | "Vector" | "Matrix" | "Complex" ;
+               | "String" | "Complex" ;
 ```
 ## Expressions & operators precedence
 ```ebnf
@@ -57,7 +60,8 @@ Ternary        = LogicOr [ "?" Expr ":" Ternary ] ;
 
 LogicOr        = LogicAnd      { "||" LogicAnd } ;
 LogicAnd       = Equality      { "&&" Equality } ;
-Equality       = Order         { ( "==" | "!=" | "~=" ) Order } ;
+Equality       = Order         { ( "==" | "!=" ) Order
+                               | "~=" Order [ ( "within" | "±" ) Order ] } ;
 Order          = BitwiseOr     { ( "<" | ">" | "<=" | ">=" | "in" ) BitwiseOr } ;
 BitwiseOr      = BitwiseXor    { "|" BitwiseXor } ;
 BitwiseXor     = BitwiseAnd    { "^" BitwiseAnd } ;
@@ -83,11 +87,13 @@ PostfixOp      = "!"
 ```ebnf
 Primary        = INT_LIT | FLOAT_LIT | COMPLEX_LIT | STRING_LIT
                | "true" | "false" | "None" | "this" | "_" | IDENT
+               | "super" "." IDENT
                | "(" Expr ")"
                | IfExpr
                | WhileExpr
                | ForExpr
                | MatchExpr
+               | TryExpr
                | ListExpr
                | VecMatExpr
                | BraceExpr ;
@@ -101,6 +107,11 @@ ForExpr        = "for" ( IDENT | "_" ) "in" Expr Body ;
 MatchExpr      = "match" Expr "{" [ MatchArm { "," MatchArm } [ "," ] ] "}" ;
 MatchArm       = MatchPattern { "|" MatchPattern } "=>" ( Block | Expr ) ;
 MatchPattern   = [ "+" | "-" ] Primary ;
+
+TryExpr        = "try" Block ( CatchClause [ FinallyClause ] | FinallyClause ) ;
+CatchClause    = "catch" "{" CatchArm { "," CatchArm } [ "," ] "}" ;
+CatchArm       = ( IDENT ":" Type | "_" [ ":" Type ] ) "=>" ( Block | Expr ) ;
+FinallyClause  = "finally" Block ;
 
 (* Lists & dynamic ranges *)
 ListExpr       = "[" [ Expr ( ( "to" | "until" ) Expr [ "by" Expr ]
@@ -136,6 +147,8 @@ IDENT_START    = [a-zA-Z_] | [\u0370-\u03FF] ;  (* ASCII + Greek block *)
 IDENT_PART     = IDENT_START | DIGIT ;
 
 (* Angle brackets "<" and ">" are always emitted as single tokens.
-   "///" lines attach as docComment to the next emitted token, but only docComment on classes and function declaration are retained;
+   "±" is lexed as an alias for the "within" operator token.
+   "///" lines attach as docComment to the next emitted token and are retained on
+   class, function, method, field, and variable declarations;
    "//" line comments and arbitrarily nested "/* ... */" block comments are skipped. *)
 ```

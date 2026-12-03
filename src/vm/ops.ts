@@ -4,8 +4,16 @@ import { QValue, V } from "./value.js";
 
 export const APPROX_EPSILON = 1e-9;
 
+export type BuiltinErrorKind = "Error" | "MathError" | "BoundsError" | "ValueError" | "Fatal";
+
 export class RuntimeError extends QEDError {
-  constructor(message: string, loc: SourceLoc = NO_LOC) {
+  public readonly detail: string;
+
+  constructor(
+    message: string,
+    public readonly loc: SourceLoc = NO_LOC,
+    public readonly errorKind: BuiltinErrorKind = "Error"
+  ) {
     super(
       "runtime",
       message,
@@ -14,6 +22,7 @@ export class RuntimeError extends QEDError {
       1,
       `Runtime error at ${loc.line}:${loc.column}: ${message}`
     );
+    this.detail = message;
   }
 }
 
@@ -250,6 +259,19 @@ export function valueToString(v: QValue, seen = new Set<QValue>()): string {
     case "BoundMethod":
       return `<bound method>`;
     case "Instance": {
+      let isError = false;
+      for (let curr: typeof v.klass | undefined = v.klass; curr; curr = curr.parent) {
+        if (curr.name === "Error") {
+          isError = true;
+          break;
+        }
+      }
+      if (isError) {
+        const msg = v.fields.get("message");
+        if (msg?.kind === "String") {
+          return msg.value ? `${v.klass.name}: ${msg.value}` : v.klass.name;
+        }
+      }
       if (seen.has(v)) return `${v.klass.name} { ... }`;
       seen.add(v);
       const fields = [...v.fields.entries()]
@@ -456,13 +478,13 @@ function complexPow(a: { re: number; im: number }, b: { re: number; im: number }
 
 export function execFactorial(v: QValue, loc: SourceLoc): QValue {
   if (v.kind === "Int") {
-    if (v.value < 0) throw new RuntimeError("Factorial is undefined for negative integers.", loc);
+    if (v.value < 0) throw new RuntimeError("Factorial is undefined for negative integers.", loc, "MathError");
     let acc = 1;
     for (let i = 2; i <= v.value; i++) acc *= i;
     return V.int(acc);
   }
   if (v.kind === "BigInt") {
-    if (v.value < 0n) throw new RuntimeError("Factorial is undefined for negative integers.", loc);
+    if (v.value < 0n) throw new RuntimeError("Factorial is undefined for negative integers.", loc, "MathError");
     let acc = 1n;
     for (let i = 2n; i <= v.value; i++) acc *= i;
     return V.bigint(acc);
@@ -499,10 +521,10 @@ export function execBinaryScalar(op: OpCode, a: NumericValue, b: NumericValue, l
       const y = asBigInt(b);
       switch (op) {
         case OpCode.INT_DIV:
-          if (y === 0n) throw new RuntimeError("Division by zero.", loc);
+          if (y === 0n) throw new RuntimeError("Division by zero.", loc, "MathError");
           return V.bigint(x / y) as NumericValue;
         case OpCode.MOD:
-          if (y === 0n) throw new RuntimeError("Modulo by zero.", loc);
+          if (y === 0n) throw new RuntimeError("Modulo by zero.", loc, "MathError");
           return V.bigint(x % y) as NumericValue;
         case OpCode.BIT_AND: return V.bigint(x & y) as NumericValue;
         case OpCode.BIT_OR: return V.bigint(x | y) as NumericValue;
@@ -515,10 +537,10 @@ export function execBinaryScalar(op: OpCode, a: NumericValue, b: NumericValue, l
     const y = asNumber(b);
     switch (op) {
       case OpCode.INT_DIV:
-        if (y === 0) throw new RuntimeError("Division by zero.", loc);
+        if (y === 0) throw new RuntimeError("Division by zero.", loc, "MathError");
         return V.int(Math.trunc(x / y)) as NumericValue;
       case OpCode.MOD:
-        if (y === 0) throw new RuntimeError("Modulo by zero.", loc);
+        if (y === 0) throw new RuntimeError("Modulo by zero.", loc, "MathError");
         return V.int(x % y) as NumericValue;
       case OpCode.BIT_AND: return V.int(x & y) as NumericValue;
       case OpCode.BIT_OR: return V.int(x | y) as NumericValue;
@@ -535,7 +557,7 @@ export function execBinaryScalar(op: OpCode, a: NumericValue, b: NumericValue, l
       const ca = asComplex(a);
       const cb = asComplex(b);
       const denom = cb.re * cb.re + cb.im * cb.im;
-      if (denom === 0) throw new RuntimeError("Division by zero.", loc);
+      if (denom === 0) throw new RuntimeError("Division by zero.", loc, "MathError");
       return V.complex(
         (ca.re * cb.re + ca.im * cb.im) / denom,
         (ca.im * cb.re - ca.re * cb.im) / denom
@@ -543,7 +565,7 @@ export function execBinaryScalar(op: OpCode, a: NumericValue, b: NumericValue, l
     }
     const x = asNumber(a);
     const y = asNumber(b);
-    if (y === 0) throw new RuntimeError("Division by zero.", loc);
+    if (y === 0) throw new RuntimeError("Division by zero.", loc, "MathError");
     return (target === "Float" ? V.float(x / y) : V.double(x / y)) as NumericValue;
   }
 
@@ -567,7 +589,7 @@ export function execBinaryScalar(op: OpCode, a: NumericValue, b: NumericValue, l
       case OpCode.SUB: return V.bigint(x - y) as NumericValue;
       case OpCode.MUL: return V.bigint(x * y) as NumericValue;
       case OpCode.POW:
-        if (y < 0n) throw new RuntimeError("BigInt exponent cannot be negative.", loc);
+        if (y < 0n) throw new RuntimeError("BigInt exponent cannot be negative.", loc, "MathError");
         return V.bigint(x ** y) as NumericValue;
     }
   }
@@ -592,7 +614,7 @@ export function dotProduct(a: VecVal, b: VecVal, loc: SourceLoc): NumericValue {
   if (a.data.length !== b.data.length) {
     throw new RuntimeError(
       `Vector dimension mismatch: ${a.data.length} vs ${b.data.length}.`,
-      loc
+      loc, "MathError"
     );
   }
   if (a.data.length === 0) {
@@ -610,7 +632,7 @@ export function crossProduct(a: VecVal, b: VecVal, loc: SourceLoc): VecVal {
   if (a.data.length !== 3 || b.data.length !== 3) {
     throw new RuntimeError(
       `Cross product requires 3D vectors, got dimensions ${a.data.length} and ${b.data.length}.`,
-      loc
+      loc, "MathError"
     );
   }
   const [a0, a1, a2] = a.data as NumericValue[];
@@ -625,7 +647,7 @@ export function matMul(a: MatVal, b: MatVal, loc: SourceLoc): MatVal {
   if (a.cols !== b.rows) {
     throw new RuntimeError(
       `Matrix multiplication dimension mismatch: (${a.rows}x${a.cols}) * (${b.rows}x${b.cols}).`,
-      loc
+      loc, "MathError"
     );
   }
   const data: QValue[] = new Array(a.rows * b.cols);
@@ -664,7 +686,7 @@ export function matTranspose(m: MatVal): MatVal {
 
 export function matTrace(m: MatVal, loc: SourceLoc): QValue {
   if (m.rows !== m.cols) {
-    throw new RuntimeError(`Trace requires a square matrix, got ${m.rows}x${m.cols}.`, loc);
+    throw new RuntimeError(`Trace requires a square matrix, got ${m.rows}x${m.cols}.`, loc, "MathError");
   }
   let acc = m.data[0] as NumericValue;
   for (let i = 1; i < m.rows; i++) {
@@ -675,7 +697,7 @@ export function matTrace(m: MatVal, loc: SourceLoc): QValue {
 
 export function matDeterminant(m: MatVal, loc: SourceLoc): QValue {
   if (m.rows !== m.cols) {
-    throw new RuntimeError(`Determinant requires a square matrix, got ${m.rows}x${m.cols}.`, loc);
+    throw new RuntimeError(`Determinant requires a square matrix, got ${m.rows}x${m.cols}.`, loc, "MathError");
   }
   const n = m.rows;
   const elemKind = commonNumericKind(m.data, loc);
@@ -758,7 +780,7 @@ export function matDeterminant(m: MatVal, loc: SourceLoc): QValue {
 
 export function matInverse(m: MatVal, loc: SourceLoc): MatVal {
   if (m.rows !== m.cols) {
-    throw new RuntimeError(`Matrix inverse requires a square matrix, got ${m.rows}x${m.cols}.`, loc);
+    throw new RuntimeError(`Matrix inverse requires a square matrix, got ${m.rows}x${m.cols}.`, loc, "MathError");
   }
   const n = m.rows;
   const isComplex = m.data.some((x) => x.kind === "Complex");
@@ -780,7 +802,7 @@ export function matInverse(m: MatVal, loc: SourceLoc): MatVal {
         }
       }
       if (maxMag < 1e-12) {
-        throw new RuntimeError("Matrix is singular and cannot be inverted.", loc);
+        throw new RuntimeError("Matrix is singular and cannot be inverted.", loc, "MathError");
       }
       if (pivot !== col) [aug[col], aug[pivot]] = [aug[pivot], aug[col]];
 
@@ -825,7 +847,7 @@ export function matInverse(m: MatVal, loc: SourceLoc): MatVal {
       if (Math.abs(aug[r][col]) > Math.abs(aug[pivot][col])) pivot = r;
     }
     if (Math.abs(aug[pivot][col]) < 1e-12) {
-      throw new RuntimeError("Matrix is singular and cannot be inverted.", loc);
+      throw new RuntimeError("Matrix is singular and cannot be inverted.", loc, "MathError");
     }
     if (pivot !== col) [aug[col], aug[pivot]] = [aug[pivot], aug[col]];
 
@@ -852,7 +874,7 @@ export function matPower(m: MatVal, exp: number, loc: SourceLoc): MatVal {
   if (m.rows !== m.cols) {
     throw new RuntimeError(
       `Matrix exponentiation requires a square matrix, got ${m.rows}x${m.cols}.`,
-      loc
+      loc, "MathError"
     );
   }
   const n = m.rows;
@@ -891,7 +913,7 @@ export function matPower(m: MatVal, exp: number, loc: SourceLoc): MatVal {
 }
 
 export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QValue {
-  if (op === OpCode.ADD && a.kind === "String" || b.kind === "String") {
+  if (op === OpCode.ADD && (a.kind === "String" || b.kind === "String")) {
     return V.str(valueToString(a) + valueToString(b));
   }
 
@@ -903,7 +925,7 @@ export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QV
   // Vector +/- Vector
   if ((op === OpCode.ADD || op === OpCode.SUB) && a.kind === "Vector" && b.kind === "Vector") {
     if (a.data.length !== b.data.length) {
-      throw new RuntimeError(`Vector dimension mismatch: ${a.data.length} vs ${b.data.length}.`, loc);
+      throw new RuntimeError(`Vector dimension mismatch: ${a.data.length} vs ${b.data.length}.`, loc, "MathError");
     }
     return {
       kind: "Vector",
@@ -917,7 +939,7 @@ export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QV
     if (a.rows !== b.rows || a.cols !== b.cols) {
       throw new RuntimeError(
         `Matrix dimension mismatch: (${a.rows}x${a.cols}) vs (${b.rows}x${b.cols}).`,
-        loc
+        loc, "MathError"
       );
     }
     return {
@@ -965,7 +987,7 @@ export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QV
     }
     if (a.kind === "Matrix" && b.kind === "Vector") {
       if (a.cols !== b.data.length) {
-        throw new RuntimeError(`Matrix * Vector dimension mismatch: (${a.rows}x${a.cols}) * (${b.data.length}).`, loc);
+        throw new RuntimeError(`Matrix * Vector dimension mismatch: (${a.rows}x${a.cols}) * (${b.data.length}).`, loc, "MathError");
       }
       const data: QValue[] = new Array(a.rows);
       for (let r = 0; r < a.rows; r++) {
@@ -980,7 +1002,7 @@ export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QV
     }
     if (a.kind === "Vector" && b.kind === "Matrix") {
       if (a.data.length !== b.rows) {
-        throw new RuntimeError(`Vector * Matrix dimension mismatch: (${a.data.length}) * (${b.rows}x${b.cols}).`, loc);
+        throw new RuntimeError(`Vector * Matrix dimension mismatch: (${a.data.length}) * (${b.rows}x${b.cols}).`, loc, "MathError");
       }
       const data: QValue[] = new Array(b.cols);
       for (let c = 0; c < b.cols; c++) {
@@ -1069,7 +1091,7 @@ function approxScalarEqual(a: NumericValue, b: NumericValue, eps = APPROX_EPSILO
 
 export function execApproxEqual(a: QValue, b: QValue, tol: number, loc: SourceLoc): boolean {
   if (Number.isNaN(tol) || tol < 0) {
-    throw new RuntimeError(`Tolerance for '~=' must be non-negative, got ${tol}.`, loc);
+    throw new RuntimeError(`Tolerance for '~=' must be non-negative, got ${tol}.`, loc, "MathError");
   }
   if (isNumVal(a) && isNumVal(b)) return approxScalarEqual(a, b, tol);
   if (a.kind === "Vector" && b.kind === "Vector") {
@@ -1085,7 +1107,7 @@ export function execApproxEqual(a: QValue, b: QValue, tol: number, loc: SourceLo
       a.data.every((x, i) => approxScalarEqual(x as NumericValue, b.data[i] as NumericValue, tol))
     );
   }
-  throw new RuntimeError(`Cannot apply '~=' to '${a.kind}' and '${b.kind}'.`, loc);
+  throw new RuntimeError(`Cannot apply '~=' to '${a.kind}' and '${b.kind}'.`, loc, "MathError");
 }
 
 export function execCompare(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): boolean {

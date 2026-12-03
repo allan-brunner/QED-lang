@@ -78,6 +78,11 @@ export enum TokenType {
   UNTIL = "UNTIL",
   BY = "BY",
   SUPER = "SUPER",
+  TRY = "TRY",
+  CATCH = "CATCH",
+  FINALLY = "FINALLY",
+  THROW = "THROW",
+  THROWS = "THROWS",
 
   // Built-in type keywords
   TYPE_BOOLEAN = "TYPE_BOOLEAN",
@@ -138,6 +143,11 @@ export const KEYWORDS: ReadonlyMap<string, TokenType> = new Map<string, TokenTyp
   while: TokenType.WHILE,
   for: TokenType.FOR,
   match: TokenType.MATCH,
+  try: TokenType.TRY,
+  catch: TokenType.CATCH,
+  finally: TokenType.FINALLY,
+  throw: TokenType.THROW,
+  throws: TokenType.THROWS,
   true: TokenType.TRUE,
   false: TokenType.FALSE,
   None: TokenType.NONE,

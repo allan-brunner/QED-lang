@@ -1,5 +1,5 @@
 import { Token, TokenType } from "./token.js";
-import { Expr, FuncParam, Stmt, TypeNode } from "./ast.js";
+import { Expr, FuncParam, CatchArm, Stmt, TypeNode } from "./ast.js";
 import { Diagnostic, ParseError } from "./diagnostics.js";
 
 enum Precedence {
@@ -161,6 +161,9 @@ export class Parser {
     if (this.match(TokenType.BREAK)) {
       return this.parseBreakStmt();
     }
+    if (this.match(TokenType.THROW)) {
+      return this.parseThrowStmt();
+    }
     if (this.match(TokenType.RETURN)) {
       return this.parseReturnStmt();
     }
@@ -187,6 +190,13 @@ export class Parser {
     const returned = this.parseExpression();
     this.consume(TokenType.SEMICOLON, "Expected ';' after break statement.");
     return { kind: "BreakStmt", returned, token };
+  }
+
+  private parseThrowStmt(): Stmt {
+    const token = this.previous();
+    const value = this.parseExpression();
+    this.consume(TokenType.SEMICOLON, "Expected ';' after throw statement.");
+    return { kind: "ThrowStmt", value, token };
   }
 
   private parseReturnStmt(): Stmt {
@@ -257,6 +267,11 @@ export class Parser {
       returnType = this.parseType();
     }
 
+    let throwsType: TypeNode | undefined;
+    if (this.match(TokenType.THROWS)) {
+      throwsType = this.parseType();
+    }
+
     let body;
     if (this.match(TokenType.LEFT_BRACE)) {
       body = this.parseBlock();
@@ -265,7 +280,7 @@ export class Parser {
       body = this.parseExpression();
       this.consume(TokenType.SEMICOLON, "Expected ';' after function declaration with '=>'.");
     }
-    return { kind: "FuncDecl", identifier, hasParens, params, body, returnType, docComment }
+    return { kind: "FuncDecl", identifier, hasParens, params, body, returnType, throwsType, docComment }
   }
 
   private parseVarDecl(isConst: boolean): Stmt {
@@ -311,7 +326,12 @@ export class Parser {
       }
       this.consume(TokenType.THIN_ARROW, "Expected '->' after function type params.");
       const returnType = this.parseType();
-      return { kind: "FuncType", params, returnType, optional: false };
+
+      let throwsType: TypeNode | undefined;
+      if (this.match(TokenType.THROWS)) {
+        throwsType = this.parseType();
+      }
+      return { kind: "FuncType", params, returnType, throwsType, optional: false };
     }
 
     if (this.match(TokenType.TYPE_MAP)) {
@@ -354,6 +374,7 @@ export class Parser {
       this.check(TokenType.IMPORT) ||
       this.check(TokenType.RETURN) ||
       this.check(TokenType.BREAK) ||
+      this.check(TokenType.THROW) ||
       this.check(TokenType.CONTINUE)
     );
   }
@@ -362,6 +383,7 @@ export class Parser {
     switch (expr.kind) {
       case "Block":
       case "Match":
+      case "Try":
         return true;
       case "While":
       case "For":
@@ -394,6 +416,7 @@ export class Parser {
       }
 
       if (
+        stmt.kind === "ThrowStmt" ||
         stmt.kind === "ReturnStmt" ||
         stmt.kind === "BreakStmt" ||
         stmt.kind === "ContinueStmt"
@@ -720,6 +743,61 @@ export class Parser {
     return { patterns, success };
   }
 
+  private parseCatchArm(): CatchArm {
+    let binding: Token | undefined;
+    let errorType: TypeNode | undefined;
+    let token: Token;
+
+    if (this.match(TokenType.UNDERLINE)) {
+      token = this.previous();
+      if (this.match(TokenType.COLON)) {
+        errorType = this.parseType();
+      }
+    } else {
+      binding = this.consume(TokenType.IDENT, "Expected error binding name or '_' in catch arm.");
+      token = binding;
+      this.consume(TokenType.COLON, "Expected ':' and error type after catch binding.");
+      errorType = this.parseType();
+    }
+
+    this.consume(TokenType.FAT_ARROW, "Expected '=>' after catch pattern.");
+    const body = this.match(TokenType.LEFT_BRACE)
+      ? this.parseBlock()
+      : this.parseExpression();
+    return { binding, errorType, body, token };
+  }
+
+  private parseTryExpr(): Expr {
+    const token = this.previous();
+    this.consume(TokenType.LEFT_BRACE, "Expected '{' after 'try'.");
+    const body = this.parseBlock();
+
+    const catches: CatchArm[] = [];
+    if (this.match(TokenType.CATCH)) {
+      this.consume(TokenType.LEFT_BRACE, "Expected '{' after 'catch'.");
+      while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
+        catches.push(this.parseCatchArm());
+        if (!this.match(TokenType.COMMA)) break;
+      }
+      this.consume(TokenType.RIGHT_BRACE, "Expected '}' after catch block.");
+      if (catches.length === 0) {
+        throw new ParseError("'catch' block must have at least one arm.", this.previous());
+      }
+    }
+
+    let finallyBlock: Expr | undefined;
+    if (this.match(TokenType.FINALLY)) {
+      this.consume(TokenType.LEFT_BRACE, "Expected '{' after 'finally'.");
+      finallyBlock = this.parseBlock();
+    }
+
+    if (catches.length === 0 && !finallyBlock) {
+      throw new ParseError("Expected 'catch' or 'finally' after 'try' block.", this.peek());
+    }
+
+    return { kind: "Try", body, catches, finallyBlock, token };
+  }
+
   private decodeStringLiteral(token: Token): string {
     const raw = token.lexeme.slice(1, -1);
     let out = "";
@@ -873,6 +951,10 @@ export class Parser {
       }
       this.consume(TokenType.RIGHT_BRACE, "Expected '}' after match body.");
       return { kind: "Match", expr, arms, token };
+    }
+
+    if (this.match(TokenType.TRY)) {
+      return this.parseTryExpr();
     }
 
     if (this.match(TokenType.LEFT_BRACKET)) {

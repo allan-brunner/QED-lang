@@ -1,4 +1,4 @@
-import { SourceLoc } from "./bytecode.js";
+import { Chunk, NO_LOC, OpCode, SourceLoc } from "./bytecode.js";
 import {
   NumericValue,
   RuntimeError,
@@ -22,8 +22,7 @@ import {
   zeroOfKind,
   cloneValue,
 } from "./ops.js";
-import { OpCode } from "./bytecode.js";
-import { QValue, V } from "./value.js";
+import { FunctionProto, QClass, QValue, V } from "./value.js";
 
 const native = (name: string, fn: (args: readonly QValue[]) => QValue): QValue => ({
   kind: "NativeFunc",
@@ -115,6 +114,56 @@ export function registerCollectionConstructors(globals: Map<string, QValue>): vo
   );
 }
 
+function makeErrorInitProto(withMessage: boolean): FunctionProto {
+  const chunk = new Chunk();
+  const msgKeyIdx = chunk.addConstant(V.str("message"));
+  chunk.emitOpU16(OpCode.GET_LOCAL, 0, NO_LOC);
+  if (withMessage) {
+    chunk.emitOpU16(OpCode.GET_LOCAL, 1, NO_LOC);
+  } else {
+    chunk.emitConstant(V.str(""), NO_LOC);
+  }
+  chunk.emitOpU16(OpCode.SET_PROP, msgKeyIdx, NO_LOC);
+  chunk.emitOp(OpCode.POP, NO_LOC);
+  chunk.emitOp(OpCode.VOID, NO_LOC);
+  chunk.emitOp(OpCode.RETURN, NO_LOC);
+
+  return {
+    name: "Error.init",
+    arity: withMessage ? 1 : 0,
+    hasParens: true,
+    localCount: withMessage ? 2 : 1,
+    chunk,
+    upvalues: [],
+  };
+}
+
+export function registerBuiltinErrors(globals: Map<string, QValue>): void {
+  const fieldInit = makeErrorInitProto(false);
+  const init0: QValue = { kind: "Function", proto: makeErrorInitProto(false), upvalues: [] };
+  const init1: QValue = { kind: "Function", proto: makeErrorInitProto(true), upvalues: [] };
+
+  const errorClass: QClass = {
+    name: "Error",
+    fieldInit,
+    methods: new Map<string, QValue>([
+      ["init$()", init0],
+      ["init$(String)", init1],
+    ]),
+  };
+
+  globals.set("Error", { kind: "Class", klass: errorClass });
+
+  for (const name of ["MathError", "BoundsError", "ValueError"]) {
+    const sub: QClass = {
+      name,
+      parent: errorClass,
+      methods: new Map(),
+    };
+    globals.set(name, { kind: "Class", klass: sub });
+  }
+}
+
 export function loadBuiltinModule(
   name: string,
   globals: Map<string, QValue>,
@@ -131,10 +180,10 @@ export function loadBuiltinModule(
     case "math": {
       const pi = V.double(Math.PI);
       const tau = V.double(Math.PI * 2);
-      globals.set("π", pi);
+      globals.set("Ï€", pi);
       globals.set("pi", pi);
       globals.set("e", V.double(Math.E));
-      globals.set("τ", tau);
+      globals.set("Ï„", tau);
       globals.set("tau", tau);
 
       const u1 = (fnName: string, f: (x: number) => number) =>
@@ -175,7 +224,7 @@ export function loadBuiltinModule(
         "identity",
         native("identity", (args) => {
           const n = intArg(args[0], loc);
-          if (n <= 0) throw new RuntimeError(`Matrix size must be positive, got ${n}.`, loc);
+          if (n <= 0) throw new RuntimeError(`Matrix size must be positive, got ${n}.`, loc, "MathError");
           const data: QValue[] = new Array(n * n);
           for (let r = 0; r < n; r++) {
             for (let c = 0; c < n; c++) data[r * n + c] = V.double(r === c ? 1 : 0);
@@ -188,7 +237,7 @@ export function loadBuiltinModule(
         native("zeros", (args) => {
           const rows = intArg(args[0], loc);
           const cols = intArg(args[1], loc);
-          if (rows <= 0 || cols <= 0) throw new RuntimeError("Matrix dimensions must be positive.", loc);
+          if (rows <= 0 || cols <= 0) throw new RuntimeError("Matrix dimensions must be positive.", loc, "MathError");
           return { kind: "Matrix", rows, cols, data: Array.from({ length: rows * cols }, () => V.double(0)) };
         })
       );
@@ -197,7 +246,7 @@ export function loadBuiltinModule(
         native("ones", (args) => {
           const rows = intArg(args[0], loc);
           const cols = intArg(args[1], loc);
-          if (rows <= 0 || cols <= 0) throw new RuntimeError("Matrix dimensions must be positive.", loc);
+          if (rows <= 0 || cols <= 0) throw new RuntimeError("Matrix dimensions must be positive.", loc, "MathError");
           return { kind: "Matrix", rows, cols, data: Array.from({ length: rows * cols }, () => V.double(1)) };
         })
       );
@@ -205,7 +254,7 @@ export function loadBuiltinModule(
         "zeroVec",
         native("zeroVec", (args) => {
           const n = intArg(args[0], loc);
-          if (n < 0) throw new RuntimeError(`Vector size cannot be negative, got ${n}.`, loc);
+          if (n < 0) throw new RuntimeError(`Vector size cannot be negative, got ${n}.`, loc, "MathError");
           return { kind: "Vector", data: Array.from({ length: n }, () => V.double(0)) };
         })
       );
@@ -226,7 +275,7 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc): QValu
     case "unwrap":
       return native("unwrap", () => {
         if (obj.kind === "None") {
-          throw new RuntimeError("Called 'unwrap()' on 'None'.", loc);
+          throw new RuntimeError("Called 'unwrap()' on 'None'.", loc, "ValueError");
         }
         return cloneValue(obj);
       });
@@ -257,7 +306,7 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc): QValu
       const n = asNumber(obj);
       switch (prop) {
         case "sqrt":
-          if (n < 0) throw new RuntimeError("Cannot take real square root of negative number.", loc);
+          if (n < 0) throw new RuntimeError("Cannot take real square root of negative number.", loc, "MathError");
           return V.double(Math.sqrt(n));
         case "abs":
           if (obj.kind === "BigInt") return V.bigint(obj.value < 0n ? -obj.value : obj.value);
@@ -319,7 +368,7 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc): QValu
       case "unit": {
         const normVal = getBuiltinProp(obj, "norm", loc);
         const norm = (normVal as Extract<QValue, { kind: "Double" }>).value;
-        if (norm === 0) throw new RuntimeError("Cannot normalize a zero vector.", loc);
+        if (norm === 0) throw new RuntimeError("Cannot normalize a zero vector.", loc, "MathError");
         return {
           kind: "Vector",
           data: obj.data.map((el) =>
