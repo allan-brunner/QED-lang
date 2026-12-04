@@ -594,7 +594,7 @@ export class VM {
 
           case OpCode.IMPORT_BUILTIN: {
             const modName = readStringConst();
-            loadBuiltinModule(modName, this.globals, this.stdout, loc);
+            loadBuiltinModule(modName, this.globals, this.stdout, loc, this.invokeBound);
             break;
           }
 

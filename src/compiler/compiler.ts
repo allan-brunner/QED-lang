@@ -614,9 +614,15 @@ export class Compiler {
         return;
       }
 
-      case "FloatLit":
-        this.chunk.emitConstant(V.float(expr.value), locOf(expr.token));
+      case "FloatLit": {
+        const exprType = this.root.exprTypes?.get(expr);
+        if (exprType?.kind === "Primitive" && exprType.name === "Float") {
+          this.chunk.emitConstant(V.float(expr.value), locOf(expr.token));
+        } else {
+          this.chunk.emitConstant(V.double(expr.value), locOf(expr.token));
+        }
         return;
+      }
 
       case "ComplexLit":
         this.chunk.emitConstant(V.complex(expr.real, expr.imaginary), locOf(expr.token));

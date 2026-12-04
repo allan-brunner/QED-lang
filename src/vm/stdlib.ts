@@ -25,6 +25,7 @@ import {
   compareOrdered,
 } from "./ops.js";
 import { FunctionProto, NativeFn, QClass, QValue, V } from "./value.js";
+import { loadAnalysisModule } from "./analysis.js";
 
 const native = (name: string, fn: NativeFn): QValue => ({
   kind: "NativeFunc",
@@ -184,7 +185,8 @@ export function loadBuiltinModule(
   name: string,
   globals: Map<string, QValue>,
   stdout: (text: string) => void,
-  loc: SourceLoc
+  loc: SourceLoc,
+  invoke?: InvokeFn
 ): void {
   switch (name) {
     case "io":
@@ -274,6 +276,10 @@ export function loadBuiltinModule(
           return { kind: "Vector", data: Array.from({ length: n }, () => V.double(0)) };
         })
       );
+      return;
+
+    case "analysis":
+      loadAnalysisModule(globals, invoke);
       return;
 
     default:

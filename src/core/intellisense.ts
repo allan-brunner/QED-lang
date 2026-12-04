@@ -45,7 +45,7 @@ const KEYWORD_DOCS: ReadonlyArray<readonly [string, string]> = [
   ["cross", "3D vector cross product (`u cross v`)."],
   ["union", "Set union (`a union b`)."],
   ["inter", "Set intersection (`a inter b`)."],
-  ["within", "Dynamic tolerance for approximate equality (`a ~= b within 1e-4`, alias `Â±`)."],
+  ["within", "Dynamic tolerance for approximate equality (`a ~= b within 1e-4`, alias `±`)."],
   ["div", "Truncating integer division (`7 div 2 == 3`)."],
   ["to", "Inclusive range bound (`[1 to 5]`)."],
   ["until", "Exclusive range bound (`[0 until 5]`)."],

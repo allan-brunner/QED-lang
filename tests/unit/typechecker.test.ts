@@ -38,13 +38,13 @@ describe("TypeChecker - Base", () => {
     expect(
       check(`
         let vi = <1, 2, 3>;                    // Vector<Int>
-        let vf = <1, 2.5, 3>;                  // Vector<Float>
+        let vf = <1, 2.5, 3>;                  // Vector<Double>
         let vd: Vector = vi;                   // Vector<Int> widens to Vector<Double>
         let vc = 2i * vi;                      // Vector<Complex>
-        let dot: Float = vi * vf;              // Dot product -> Float
+        let dot: Double = vi * vf;              // Dot product -> Double
         let scaled: Vector<Double> = vi / 2;   // Int / Int -> Double
         let m = <1, 2; 3, 4>;                  // Matrix<Int>
-        let mv: Vector<Float> = m * vf;        // Matrix * Vector -> Vector<Float>
+        let mv: Vector<Double> = m * vf;        // Matrix * Vector -> Vector<Double>
         let cell: Int = m[0, 1];
         let row: Vector<Int> = m[0];
         let cp: Vector<Int> = vi cross <4, 5, 6>;
@@ -76,7 +76,7 @@ describe("TypeChecker - Base", () => {
 
       let first: Int = nums[0];
       let sub: List<Int> = nums[1:3];
-      let val: Float = m["a"];
+      let val: Double = m["a"];
       nums[0] = 99;
       m["c"] = 3;
       let hasKey: Boolean = "a" in m;

@@ -31,6 +31,7 @@ export const BUILTIN_MODULE_DOCS: ReadonlyMap<string, string> = new Map([
   ["io", "Standard console input and output (`print`, `println`, `input`)."],
   ["math", "Mathematical constants (`π`, `e`, `τ`) and real/integer functions."],
   ["linalg", "Linear algebra constructors (`identity`, `zeros`, `ones`, `zeroVec`)."],
+  ["analysis", "Numerical calculus & root finding (`deriv`, `nthDeriv`, `diff`, `integrate`, `findZero`, `newton`, `grad`, `jacobian`, `hessian`)."],
 ]);
 
 export const BUILTIN_TYPE_DOCS: ReadonlyMap<string, string> = new Map([
@@ -99,6 +100,55 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
         ones: constSym(fn([Types.Int, Types.Int], { kind: "Matrix", element: Types.Double }), "Creates a `rows × cols` matrix filled with `1.0`."),
         zeroVec: constSym(fn([Types.Int], { kind: "Vector", element: Types.Double }), "Creates a zero vector of length `n`."),
       }),
+    ],
+    [
+      "analysis",
+      (() => {
+        const rToR = fn([Types.Double], Types.Double);
+        const vecD: Type = { kind: "Vector", element: Types.Double };
+        const matD: Type = { kind: "Matrix", element: Types.Double };
+        const vecToR = fn([vecD], Types.Double);
+        const vecToVec = fn([vecD], vecD);
+
+        return defineModule({
+          deriv: constSym(
+            fn([rToR], rToR),
+            "Returns the derivative function `f'` as a `(Double) -> Double`."
+          ),
+          nthDeriv: constSym(
+            fn([rToR, Types.Int], rToR),
+            "Returns the `n`-th derivative function `f^(n)` as a `(Double) -> Double` (`n >= 0`)."
+          ),
+          diff: constSym(
+            fn([rToR, Types.Double], Types.Double),
+            "Evaluates the first derivative `f'(x)` at a single point `x`."
+          ),
+          integrate: constSym(
+            fn([rToR, Types.Double, Types.Double], Types.Double),
+            "Computes the definite integral `∫_a^b f(x) dx` using adaptive Simpson's rule."
+          ),
+          findZero: constSym(
+            fn([rToR, Types.Double, Types.Double], Types.Double),
+            "Finds a root `f(x) = 0` on `[a, b]` using Brent's method (requires a sign change; throws `MathError` otherwise)."
+          ),
+          newton: constSym(
+            fn([rToR, Types.Double], Types.Double),
+            "Finds a root `f(x) = 0` near initial guess `x0` using Newton-Raphson (throws `MathError` if non-convergent)."
+          ),
+          grad: constSym(
+            fn([vecToR, vecD], vecD),
+            "Computes the gradient vector `∇f(x)` of a scalar field `f: Vector<Double> -> Double`."
+          ),
+          jacobian: constSym(
+            fn([vecToVec, vecD], matD),
+            "Computes the Jacobian matrix `J_f(x)` of a vector field `f: Vector<Double> -> Vector<Double>`."
+          ),
+          hessian: constSym(
+            fn([vecToR, vecD], matD),
+            "Computes the Hessian matrix `H_f(x)` of second partial derivatives for `f: Vector<Double> -> Double`."
+          ),
+        });
+      })(),
     ],
     [
       "io",
