@@ -26,6 +26,7 @@ import {
 } from "./ops.js";
 import { FunctionProto, NativeFn, QClass, QValue, V } from "./value.js";
 import { loadAnalysisModule } from "./analysis.js";
+import { PlotCallback, loadPlotModule } from "./plot.js";
 
 const native = (name: string, fn: NativeFn): QValue => ({
   kind: "NativeFunc",
@@ -186,7 +187,8 @@ export function loadBuiltinModule(
   globals: Map<string, QValue>,
   stdout: (text: string) => void,
   loc: SourceLoc,
-  invoke?: InvokeFn
+  invoke?: InvokeFn,
+  onPlot?: PlotCallback
 ): void {
   switch (name) {
     case "io":
@@ -280,6 +282,10 @@ export function loadBuiltinModule(
 
     case "analysis":
       loadAnalysisModule(globals, invoke);
+      return;
+
+    case "plot":
+      loadPlotModule(globals, invoke, onPlot);
       return;
 
     default:

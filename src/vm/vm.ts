@@ -20,6 +20,7 @@ import {
   cloneValue,
   BuiltinErrorKind,
 } from "./ops.js";
+import { PlotCallback } from "./plot.js";
 import { getBuiltinProp, loadBuiltinModule, registerCollectionConstructors, registerBuiltinErrors } from "./stdlib.js";
 import { FunctionProto, QClass, QValue, Upvalue, V } from "./value.js";
 
@@ -46,6 +47,7 @@ export interface VMOptions {
   readonly stdout?: (text: string) => void;
   readonly maxSteps?: number;
   readonly maxCallDepth?: number;
+  readonly onPlot?: PlotCallback;
 }
 
 class VMThrownValue {
@@ -63,6 +65,7 @@ export class VM {
   private readonly maxSteps: number;
   private readonly maxCallDepth: number;
   private readonly handlers: ExceptionHandler[] = [];
+  private readonly onPlot?: PlotCallback;
   private steps = 0;
 
   private readonly invokeBound = (
@@ -75,6 +78,7 @@ export class VM {
     this.stdout = options.stdout ?? ((text) => console.log(text));
     this.maxSteps = options.maxSteps ?? 1_000_000;
     this.maxCallDepth = options.maxCallDepth ?? 1024;
+    this.onPlot = options.onPlot;
     registerCollectionConstructors(this.globals);
     registerBuiltinErrors(this.globals);
   }
@@ -594,7 +598,7 @@ export class VM {
 
           case OpCode.IMPORT_BUILTIN: {
             const modName = readStringConst();
-            loadBuiltinModule(modName, this.globals, this.stdout, loc, this.invokeBound);
+            loadBuiltinModule(modName, this.globals, this.stdout, loc, this.invokeBound, this.onPlot);
             break;
           }
 
