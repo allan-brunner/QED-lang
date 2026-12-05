@@ -1591,10 +1591,15 @@ export class TypeChecker {
       if (expr.args.length !== 2) {
         throw new TypeCheckError(`Expected 2 arguments for 'reduce(initial, fn)', got ${expr.args.length}.`, expr.token);
       }
-      const initType = this.checkExpr(expr.args[0], expected);
+      const expectedNonAny = expected && expected.kind !== "Any" ? expected : undefined;
+      const initType = this.checkExpr(expr.args[0], expectedNonAny);
       let accType = initType;
-      if (expected && isAssignable(initType, expected, this.isSubclass)) {
-        accType = expected;
+      const accTarget =
+        initType.kind === "Primitive" && initType.name === "None"
+          ? expectedNonAny
+          : unwrapOptional(expectedNonAny);
+      if (accTarget && isAssignable(initType, accTarget, this.isSubclass)) {
+        accType = accTarget;
         this.recordCoercion(expr.args[0], initType, accType);
       }
       const cb = checkCallback(expr.args[1], [accType, elemType], accType);

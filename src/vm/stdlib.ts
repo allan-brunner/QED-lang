@@ -35,6 +35,7 @@ const native = (name: string, fn: NativeFn): QValue => ({
 });
 
 export type InvokeFn = (callee: QValue, args: readonly QValue[], loc: SourceLoc) => QValue;
+export type FileReaderFn = (path: string) => string | undefined;
 
 function callFn(invoke: InvokeFn | undefined, fn: QValue, args: readonly QValue[], loc: SourceLoc): QValue {
   if (!invoke) throw new RuntimeError("VM callback invocation unavailable.", loc, "Fatal");
@@ -72,6 +73,18 @@ function gcdInt(a: number, b: number): number {
     y = t;
   }
   return x;
+}
+
+function splitLines(text: string): QValue {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const trimmedEnd = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+  if (trimmedEnd.length === 0) {
+    return { kind: "List", elements: [] };
+  }
+  return {
+    kind: "List",
+    elements: trimmedEnd.split("\n").map((line) => V.str(line)),
+  };
 }
 
 export function registerCollectionConstructors(globals: Map<string, QValue>): void {
@@ -188,14 +201,52 @@ export function loadBuiltinModule(
   stdout: (text: string) => void,
   loc: SourceLoc,
   invoke?: InvokeFn,
-  onPlot?: PlotCallback
+  onPlot?: PlotCallback,
+  readFile?: FileReaderFn,
 ): void {
   switch (name) {
-    case "io":
+    case "io": {
+      const readText = (pathVal: QValue | undefined, callLoc: SourceLoc): string => {
+        const filePath = strArg(pathVal, callLoc);
+        if (!readFile) {
+          throw new RuntimeError(
+            "File reading is not available in this environment.",
+            callLoc,
+            "ValueError"
+          );
+        }
+        let content: string | undefined;
+        try {
+          content = readFile(filePath);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new RuntimeError(`Failed to read '${filePath}': ${msg}`, callLoc, "ValueError");
+        }
+        if (content === undefined) {
+          throw new RuntimeError(`File not found: '${filePath}'.`, callLoc, "ValueError");
+        }
+        return content.replace(/\r\n/g, "\n");
+      };
+
       globals.set("print", native("print", (args) => { stdout(valueToString(args[0] ?? V.str(""))); return V.void; }));
       globals.set("println", native("println", (args) => { stdout(valueToString(args[0] ?? V.str("")) + "\n"); return V.void; }));
       globals.set("input", native("input", () => V.str("")));
+      globals.set("readFile", native("readFile", (args, callLoc) => V.str(readText(args[0], callLoc))));
+      globals.set("readLines", native("readLines", (args, callLoc) => splitLines(readText(args[0], callLoc))));
+      globals.set(
+        "fileExists",
+        native("fileExists", (args, callLoc) => {
+          const filePath = strArg(args[0], callLoc);
+          if (!readFile) return V.bool(false);
+          try {
+            return V.bool(readFile(filePath) !== undefined);
+          } catch {
+            return V.bool(false);
+          }
+        })
+      );
       return;
+    }
 
     case "math": {
       const pi = V.double(Math.PI);
@@ -366,6 +417,42 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
           kind: "List",
           elements: obj.value.split(strArg(args[0], loc)).map((s) => V.str(s)),
         }));
+      case "lines":
+        return splitLines(obj.value);
+      case "toInt": {
+        const s = obj.value.trim();
+        if (!/^[+-]?\d+$/.test(s)) {
+          throw new RuntimeError(`Cannot parse '${obj.value}' as Int.`, loc, "ValueError");
+        }
+        const n = Number(s);
+        if (!Number.isSafeInteger(n)) {
+          throw new RuntimeError(`Integer '${obj.value}' is out of Int range; use '.toBigInt'.`, loc, "ValueError");
+        }
+        return V.int(n);
+      }
+      case "toBigInt": {
+        const s = obj.value.trim();
+        if (!/^[+-]?\d+$/.test(s)) {
+          throw new RuntimeError(`Cannot parse '${obj.value}' as BigInt.`, loc, "ValueError");
+        }
+        return V.bigint(BigInt(s));
+      }
+      case "toDouble": {
+        const s = obj.value.trim();
+        const n = s.length > 0 ? Number(s) : NaN;
+        if (!Number.isFinite(n)) {
+          throw new RuntimeError(`Cannot parse '${obj.value}' as Double.`, loc, "ValueError");
+        }
+        return V.double(n);
+      }
+      case "replace":
+        return native("replace", (args, callLoc) =>
+          V.str(obj.value.split(strArg(args[0], callLoc)).join(strArg(args[1], callLoc)))
+        );
+      case "indexOf":
+        return native("indexOf", (args, callLoc) =>
+          V.int(obj.value.indexOf(strArg(args[0], callLoc)))
+        );
     }
   }
 

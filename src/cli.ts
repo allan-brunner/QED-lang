@@ -10,6 +10,8 @@ import { Compiler } from "./compiler/compiler.js";
 import { disassembleChunk } from "./vm/disassembler.js";
 import { RuntimeError, VM, valueToString } from "./vm/vm.js";
 
+const scriptDir = path.dirname(path.resolve(entryFile));
+
 function createFsModuleLoader(baseDir: string): ModuleLoader {
   return (importPath: string) => {
     const candidates = [
@@ -50,6 +52,7 @@ function nestingDepth(source: string): number {
 
 function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: boolean }): void {
   const absPath = path.resolve(filePath);
+  const scriptDir = path.dirname(absPath);
   if (!fs.existsSync(absPath)) {
     console.error(`File not found: ${filePath}`);
     process.exit(1);
@@ -84,7 +87,20 @@ function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: bo
   }
 
   try {
-    const vm = new VM({ stdout: (line) => process.stdout.write(line) });
+    const vm = new VM({
+      stdout: (line) => process.stdout.write(line),
+      readFile: (filePath) => {
+        const relativeToScript = path.resolve(scriptDir, filePath);
+        if (fs.existsSync(relativeToScript) && fs.statSync(relativeToScript).isFile()) {
+          return fs.readFileSync(relativeToScript, "utf-8");
+        }
+        const relativeToCwd = path.resolve(filePath);
+        if (fs.existsSync(relativeToCwd) && fs.statSync(relativeToCwd).isFile()) {
+          return fs.readFileSync(relativeToCwd, "utf-8");
+        }
+        return undefined;
+      },
+    });
     vm.run(proto);
   } catch (err) {
     if (err instanceof RuntimeError) {

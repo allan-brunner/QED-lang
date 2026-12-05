@@ -28,6 +28,8 @@ export { RuntimeError, valueToString };
 
 type ClosureValue = Extract<QValue, { kind: "Function" }>;
 
+export type FileReaderFn = (path: string) => string | undefined;
+
 interface CallFrame {
   readonly closure: ClosureValue;
   readonly locals: QValue[];
@@ -48,6 +50,7 @@ export interface VMOptions {
   readonly maxSteps?: number;
   readonly maxCallDepth?: number;
   readonly onPlot?: PlotCallback;
+  readonly readFile?: FileReaderFn;
 }
 
 class VMThrownValue {
@@ -66,6 +69,7 @@ export class VM {
   private readonly maxCallDepth: number;
   private readonly handlers: ExceptionHandler[] = [];
   private readonly onPlot?: PlotCallback;
+  private readonly readFile?: FileReaderFn;
   private steps = 0;
 
   private readonly invokeBound = (
@@ -79,6 +83,7 @@ export class VM {
     this.maxSteps = options.maxSteps ?? 1_000_000;
     this.maxCallDepth = options.maxCallDepth ?? 1024;
     this.onPlot = options.onPlot;
+    this.readFile = options.readFile;
     registerCollectionConstructors(this.globals);
     registerBuiltinErrors(this.globals);
   }
@@ -598,7 +603,7 @@ export class VM {
 
           case OpCode.IMPORT_BUILTIN: {
             const modName = readStringConst();
-            loadBuiltinModule(modName, this.globals, this.stdout, loc, this.invokeBound, this.onPlot);
+            loadBuiltinModule(modName, this.globals, this.stdout, loc, this.invokeBound, this.onPlot, this.readFile);
             break;
           }
 

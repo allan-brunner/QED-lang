@@ -157,6 +157,18 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
         print: constSym(fn([Types.Any], Types.Void), "Writes any value to stdout without a trailing newline."),
         println: constSym(fn([Types.Any], Types.Void), "Writes any value to stdout followed by a newline."),
         input: constSym(fn([], Types.String), "Reads a line of text from standard input."),
+        readFile: constSym(
+          fn([Types.String], Types.String),
+          "Reads the full UTF-8 text content of a file (with `\\r\\n` normalized to `\\n`)."
+        ),
+        readLines: constSym(
+          fn([Types.String], { kind: "List", element: Types.String }),
+          "Reads a file and returns its lines as a `List<String>` (stripping a single trailing newline)."
+        ),
+        fileExists: constSym(
+          fn([Types.String], Types.Boolean),
+          "Returns `true` if a readable file exists at `path`."
+        ),
       }),
     ],
     [
@@ -237,7 +249,13 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "contains", type: fn([Types.String], Types.Boolean), doc: "Checks whether the substring appears in this string." },
       { name: "startsWith", type: fn([Types.String], Types.Boolean), doc: "Checks whether the string starts with the given prefix." },
       { name: "endsWith", type: fn([Types.String], Types.Boolean), doc: "Checks whether the string ends with the given suffix." },
-      { name: "split", type: fn([Types.String], { kind: "List", element: Types.String }), doc: "Splits the string around every occurrence of the separator." }
+      { name: "split", type: fn([Types.String], { kind: "List", element: Types.String }), doc: "Splits the string around every occurrence of the separator." },
+      { name: "lines", type: { kind: "List", element: Types.String }, doc: "Splits the string into lines (`\\n` or `\\r\\n`), omitting a single trailing newline." },
+      { name: "toInt", type: Types.Int, doc: "Parses a base-10 integer string into an `Int` (throws `ValueError` if invalid)." },
+      { name: "toBigInt", type: Types.BigInt, doc: "Parses a base-10 integer string into a `BigInt` (throws `ValueError` if invalid)." },
+      { name: "toDouble", type: Types.Double, doc: "Parses a floating-point string into a `Double` (throws `ValueError` if invalid)." },
+      { name: "replace", type: fn([Types.String, Types.String], Types.String), doc: "Replaces all occurrences of `search` with `replacement`." },
+      { name: "indexOf", type: fn([Types.String], Types.Int), doc: "Returns the first index of `substring`, or `-1` if not found." },
     );
   } else if (objType.kind === "Vector") {
     const isComplex = objType.element.kind === "Primitive" && objType.element.name === "Complex";
