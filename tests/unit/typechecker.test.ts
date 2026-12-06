@@ -572,126 +572,74 @@ describe("TypeChecker - Class Member Visibility (public, protected, private)", (
   });
 });
 
-describe("TypeChecker - Class Member Visibility (public, protected, private)", () => {
-  it("enforces public, protected, and private access across same-class, subclass, sibling, and external scopes", () => {
+describe("TypeChecker - Linear & Nonlinear Solvers (solve, solveSystem, leastSquares)", () => {
+  it("checks solve, solveSystem, and leastSquares overloads, contextual lambdas, and throws MathError", () => {
     expect(
       check(`
-        class Base {
-          private let secret: Int = 10;
-          protected let shared: Int = 20;
-          public let open: Int = 30;
-          let defaultOpen: Int = 40;
+        import "linalg";
+        import "analysis";
 
-          private let derivedSecret: Int = this.secret + 1;
+        // Top-level calls are allowed without try / catch
+        let lin: Vector<Double> = solve(<2.0, 1.0; 1.0, 3.0>, <5.0, 5.0>);
+        let linWiden: Vector<Double> = solve(<2, 1; 1, 3>, <5, 5>);
 
-          private func secretHelper(): Int => this.secret;
-          protected func sharedHelper(): Int => this.shared;
+        // 2-arg (F(x) = 0) and 3-arg (F(x) = target) with inferred lambda parameter type
+        let r1: Vector<Double> = solveSystem(v => <v[0]**2 - 4, v[1] - 1>, <1.0, 0.0>);
+        let r2: Vector<Double> = solveSystem(v => <v[0] + v[1], v[0] - v[1]>, <3.0, 1.0>, <0.0, 0.0>);
+        let f1: Vector<Double> = leastSquares(v => <v[0] - 1, v[0] - 2>, <0.0>);
+        let f2: Vector<Double> = leastSquares(p => <p[0], 2 * p[0]>, <1.0, 3.0>, <0.0>);
 
-          // Class-private: another instance of the same class is accessible
-          func addSecret(other: Base): Int {
-            other.secret = other.secret + 1;
-            other.secret += 1;
-            other.secret++;
-            let fn = () => this.secretHelper() + other.secret;
-            return fn();
-          }
+        // Inside functions: either propagate with 'throws MathError' or catch it
+        func runAll(A: Matrix, b: Vector): Vector throws MathError {
+          let x0 = solve(A, b);
+          return solveSystem(v => A * v - b, x0);
         }
 
-        class Sub inherits Base {
-          let fromParent: Int = this.shared + 1;
-
-          // Widening protected -> public on override is allowed
-          public func sharedHelper(): Int => super.sharedHelper() + this.shared;
-
-          func readPeer(peer: Sub): Int {
-            peer.shared += 1;
-            return this.shared + peer.shared;
-          }
+        func safeSolve(A: Matrix, b: Vector): Vector {
+          return try {
+            solve(A, b)
+          } catch {
+            _: MathError => zeroVec(A.cols)
+          };
         }
-
-        let b = Base();
-        let s = Sub();
-        let ok1: Int = b.open + b.defaultOpen + b.addSecret(b);
-        let ok2: Int = s.sharedHelper() + s.readPeer(s);
       `).diagnostics
     ).toEqual([]);
 
-    // External access to private and protected members (reads, calls, writes, +=, ++)
-    expect(check("class A { private let x = 1; } let a = A(); let v = a.x;").diagnostics[0].message)
-      .toMatch(/Cannot access private field 'x' of class 'A'/);
-    expect(check("class A { private let x = 1; } let a = A(); a.x = 2;").diagnostics[0].message)
-      .toMatch(/Cannot access private field 'x' of class 'A'/);
-    expect(check("class A { private let x = 1; } let a = A(); a.x += 1;").diagnostics[0].message)
-      .toMatch(/Cannot access private field 'x' of class 'A'/);
-    expect(check("class A { private func f(): Int => 1; } let a = A(); let v = a.f();").diagnostics[0].message)
-      .toMatch(/Cannot access private method 'f' of class 'A'/);
+    // Unhandled MathError inside non-throwing functions must be rejected
+    expect(
+      check(`
+        import "linalg";
+        func bad(A: Matrix, b: Vector): Vector => solve(A, b);
+      `).diagnostics[0].message
+    ).toMatch(/Unhandled error 'MathError'/);
 
-    expect(check("class A { protected let x = 1; } let a = A(); let v = a.x;").diagnostics[0].message)
-      .toMatch(/Cannot access protected field 'x'/);
-    expect(check("class A { protected let x = 1; } let a = A(); a.x = 2;").diagnostics[0].message)
-      .toMatch(/Cannot access protected field 'x'/);
-    expect(check("class A { protected let x = 1; } let a = A(); a.x++;").diagnostics[0].message)
-      .toMatch(/Cannot access protected field 'x'/);
-    expect(check("class A { protected func f(): Int => 1; } let a = A(); let v = a.f();").diagnostics[0].message)
-      .toMatch(/Cannot access protected method 'f'/);
+    expect(
+      check(`
+        import "analysis";
+        func bad(): Vector => solveSystem(v => v, <1.0>);
+      `).diagnostics[0].message
+    ).toMatch(/Unhandled error 'MathError'/);
 
-    // Subclass cannot access parent's private fields, methods, super methods, or in field init
-    expect(check(`
-      class P { private let x = 1; }
-      class C inherits P { func get(): Int => this.x; }
-    `).diagnostics[0].message).toMatch(/Cannot access private field 'x' of class 'P'/);
+    expect(
+      check(`
+        import "analysis";
+        func bad(): Vector => leastSquares(v => v, <1.0>, <0.0>);
+      `).diagnostics[0].message
+    ).toMatch(/Unhandled error 'MathError'/);
 
-    expect(check(`
-      class P { private let x = 1; }
-      class C inherits P { let y: Int = this.x; }
-    `).diagnostics[0].message).toMatch(/Cannot access private field 'x' of class 'P'/);
+    // Invalid arity / argument types
+    expect(
+      check(`
+        import "analysis";
+        let x = solveSystem(v => v);
+      `).diagnostics[0].message
+    ).toMatch(/No overload of 'solveSystem'/);
 
-    expect(check(`
-      class P { private func f(): Int => 1; }
-      class C inherits P { func g(): Int => super.f(); }
-    `).diagnostics[0].message).toMatch(/Cannot access private method 'f' of class 'P'/);
-
-    // Protected receiver soundness: Sub cannot access protected member through an arbitrary Base or sibling
-    expect(check(`
-      class P { protected let x = 1; }
-      class C1 inherits P { func bad(p: P): Int => p.x; }
-    `).diagnostics[0].message).toMatch(/only accessible through an instance of 'C1'/);
-
-    expect(check(`
-      class P { protected let x = 1; }
-      class C1 inherits P { func bad(c2: C2): Int => c2.x; }
-      class C2 inherits P {}
-    `).diagnostics[0].message).toMatch(/only accessible through an instance of 'C1'/);
-
-    // Override visibility narrowing rejected
-    expect(check(`
-      class P { public func f(): Int => 1; }
-      class C inherits P { protected func f(): Int => 2; }
-    `).diagnostics[0].message).toMatch(/cannot narrow visibility/);
-
-    expect(check(`
-      class P { protected func f(): Int => 1; }
-      class C inherits P { private func f(): Int => 2; }
-    `).diagnostics[0].message).toMatch(/cannot narrow visibility/);
-
-    // Constructor visibility (private & protected init)
-    expect(check(`
-      class Singleton {
-        private func init() {}
-        func make(): Singleton => Singleton();
-      }
-      let bad = Singleton();
-    `).diagnostics[0].message).toMatch(/Cannot access private constructor 'init'/);
-
-    expect(check(`
-      class Base { protected func init() {} }
-      class Sub inherits Base { func init() { super.init(); } }
-      let ok = Sub();
-    `).diagnostics).toEqual([]);
-
-    expect(check(`
-      class Base { protected func init() {} }
-      let bad = Base();
-    `).diagnostics[0].message).toMatch(/Cannot access protected constructor 'init'/);
+    expect(
+      check(`
+        import "linalg";
+        let x = solve(<1.0, 2.0>, <1.0, 2.0>);
+      `).diagnostics[0].message
+    ).toMatch(/cannot assign 'Vector<Double>' to 'Matrix<Double>'/);
   });
 });

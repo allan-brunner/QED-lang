@@ -1,6 +1,7 @@
 import { SourceLoc } from "./bytecode.js";
 import { NumericValue, RuntimeError, asIndex, asNumber, isNumVal } from "./ops.js";
 import { NativeFn, QValue, V } from "./value.js";
+import { solveNonlinearLM } from "./solver.js";
 
 type InvokeFn = (callee: QValue, args: readonly QValue[], loc: SourceLoc) => QValue;
 
@@ -510,4 +511,31 @@ export function loadAnalysisModule(
       return { kind: "Matrix", rows: n, cols: n, data };
     })
   );
+
+  const makeSystemSolver = (mode: "root" | "leastSquares") =>
+    native(mode === "root" ? "solveSystem" : "leastSquares", (args, callLoc) => {
+      const f = makeVecFieldEval(invoke, args[0], callLoc);
+      const hasTarget = args.length === 3;
+      const target = hasTarget ? vecArg(args[1], callLoc) : undefined;
+      const x0 = vecArg(hasTarget ? args[2] : args[1], callLoc);
+
+      const evalResidual = (coords: readonly number[]): number[] => {
+        const y = f(coords);
+        if (!target) return y;
+        if (y.length !== target.length) {
+          throw new RuntimeError(
+            `Target vector length (${target.length}) does not match function output length (${y.length}).`,
+            callLoc,
+            "MathError"
+          );
+        }
+        return y.map((yi, i) => yi - target[i]);
+      };
+
+      const sol = solveNonlinearLM(evalResidual, x0, { mode }, callLoc);
+      return toVecVal(sol);
+    });
+
+  globals.set("solveSystem", makeSystemSolver("root"));
+  globals.set("leastSquares", makeSystemSolver("leastSquares"));
 }

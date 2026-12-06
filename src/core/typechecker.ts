@@ -2362,6 +2362,7 @@ export class TypeChecker {
           if (callee.kind !== "Function") {
             throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(callee)}'.`, expr.token);
           }
+          if (callee.throwsType) this.recordThrownError(callee.throwsType, expr.token);
           this.checkCallArgs(expr.args, callee.params, prop, expr.token);
           return callee.returnType;
         }
@@ -2433,6 +2434,7 @@ export class TypeChecker {
         if (callee.kind !== "Function") {
           throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(callee)}'.`, expr.token);
         }
+        if (callee.throwsType) this.recordThrownError(callee.throwsType, expr.token);
         this.checkCallArgs(expr.args, callee.params, "function", expr.token);
         return callee.returnType;
       }

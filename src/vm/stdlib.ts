@@ -27,6 +27,7 @@ import {
 import { FunctionProto, NativeFn, QClass, QValue, V } from "./value.js";
 import { loadAnalysisModule } from "./analysis.js";
 import { PlotCallback, loadPlotModule } from "./plot.js";
+import { solveLinearReal } from "./solver.js";
 
 const native = (name: string, fn: NativeFn): QValue => ({
   kind: "NativeFunc",
@@ -327,6 +328,28 @@ export function loadBuiltinModule(
           const n = intArg(args[0], callLoc);
           if (n < 0) throw new RuntimeError(`Vector size cannot be negative, got ${n}.`, callLoc, "MathError");
           return { kind: "Vector", data: Array.from({ length: n }, () => V.double(0)) };
+        })
+      );
+      globals.set(
+        "solve",
+        native("solve", (args, callLoc) => {
+          const mat = args[0];
+          const vec = args[1];
+          if (!mat || mat.kind !== "Matrix") {
+            throw new RuntimeError("solve expects a Matrix as first argument.", callLoc, "ValueError");
+          }
+          if (!vec || vec.kind !== "Vector") {
+            throw new RuntimeError("solve expects a Vector as second argument.", callLoc, "ValueError");
+          }
+          if (mat.data.some((el) => el.kind === "Complex") || vec.data.some((el) => el.kind === "Complex")) {
+            throw new RuntimeError("solve currently supports real matrices and vectors only.", callLoc, "MathError");
+          }
+          const A: number[][] = Array.from({ length: mat.rows }, (_, r) =>
+            Array.from({ length: mat.cols }, (_, c) => asNumber(mat.data[r * mat.cols + c] as NumericValue))
+          );
+          const b = vec.data.map((el) => asNumber(el as NumericValue));
+          const x = solveLinearReal(A, b, callLoc);
+          return { kind: "Vector", data: x.map((v) => V.double(v)), elemKind: "Double" };
         })
       );
       return;

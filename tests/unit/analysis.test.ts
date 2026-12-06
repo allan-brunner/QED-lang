@@ -123,4 +123,65 @@ describe("Built-in 'analysis' module", () => {
     expect((vm.getGlobal("h10") as any).value).toBeCloseTo(2, 6);
     expect((vm.getGlobal("h11") as any).value).toBeCloseTo(2, 6);
   });
+
+  it("solves linear and nonlinear R^n -> R^m systems (square, overdetermined, underdetermined)", () => {
+    const vm = runQED(`
+      import "linalg";
+      import "analysis";
+
+      // 1. Linear systems: square (2x2), overdetermined (3x2), underdetermined (1x2)
+      let xSq = solve(<2.0, 1.0; 1.0, 3.0>, <5.0, 5.0>);             // <2, 1>
+      let xOver = solve(<1.0, 0.0; 1.0, 1.0; 1.0, 2.0>, <1.0, 2.0, 4.0>); // line fit: y ≈ 0.8333 + 1.5x
+      let xUnder = solve(<1.0, 1.0, 0.0; 1.0, -1.0, 1.0>, <4.0, 3.0>); // min-norm: <3, 1, 1>
+
+      // 2. Nonlinear square (R^2 -> R^2): circle x^2+y^2=5 and hyperbola x*y=2
+      let sqSol = solveSystem(v => <v[0]**2 + v[1]**2 - 5, v[0] * v[1] - 2>, <2.5, 0.5>);
+
+      // 3. Nonlinear preimage F(x) = target (R^2 -> R^2)
+      let preSol = solveSystem(v => <v[0] + v[1], v[0]**2 - v[1]>, <3.0, 3.0>, <1.0, 1.0>);
+
+      // 4. Nonlinear underdetermined (R^3 -> R^2): sphere & plane
+      let underSol = solveSystem(
+        v => <v[0]**2 + v[1]**2 + v[2]**2 - 9, v[0] + v[1] + v[2] - 3>,
+        <2.0, 1.0, 0.0>
+      );
+      let underRes1 = underSol[0]**2 + underSol[1]**2 + underSol[2]**2;
+      let underRes2 = underSol[0] + underSol[1] + underSol[2];
+
+      // 5. Overdetermined (R^1 -> R^3): inconsistent -> solveSystem throws, leastSquares fits mean
+      let threwOnInconsistent = try {
+        solveSystem(v => <v[0] - 1, v[0] - 2, v[0] - 3>, <0.0>);
+        false
+      } catch {
+        _: MathError => true
+      };
+
+      // Nonlinear curve fit (R^2 -> R^4): fit a * x^b to (1,2), (2,8), (3,18), (4,32) -> a=2, b=2
+      let fit = leastSquares(
+        p => <p[0] * 1**p[1] - 2, p[0] * 2**p[1] - 8, p[0] * 3**p[1] - 18, p[0] * 4**p[1] - 32>,
+        <1.0, 1.5>
+      );
+
+      let sq0 = sqSol[0];       let sq1 = sqSol[1];
+      let pre0 = preSol[0];     let pre1 = preSol[1];
+      let ls0 = xOver[0];       let ls1 = xOver[1];
+      let u0 = xUnder[0];       let u1 = xUnder[1];       let u2 = xUnder[2];
+      let fitA = fit[0];        let fitB = fit[1];
+    `);
+
+    expect((vm.getGlobal("sq0") as any).value).toBeCloseTo(2, 9);
+    expect((vm.getGlobal("sq1") as any).value).toBeCloseTo(1, 9);
+    expect((vm.getGlobal("pre0") as any).value).toBeCloseTo(2, 9);
+    expect((vm.getGlobal("pre1") as any).value).toBeCloseTo(1, 9);
+    expect((vm.getGlobal("underRes1") as any).value).toBeCloseTo(9, 8);
+    expect((vm.getGlobal("underRes2") as any).value).toBeCloseTo(3, 8);
+    expect(vm.getGlobal("threwOnInconsistent")).toEqual({ kind: "Boolean", value: true });
+    expect((vm.getGlobal("ls0") as any).value).toBeCloseTo(5 / 6, 9);
+    expect((vm.getGlobal("ls1") as any).value).toBeCloseTo(1.5, 9);
+    expect((vm.getGlobal("u0") as any).value).toBeCloseTo(3, 9);
+    expect((vm.getGlobal("u1") as any).value).toBeCloseTo(1, 9);
+    expect((vm.getGlobal("u2") as any).value).toBeCloseTo(1, 9);
+    expect((vm.getGlobal("fitA") as any).value).toBeCloseTo(2, 8);
+    expect((vm.getGlobal("fitB") as any).value).toBeCloseTo(2, 8);
+  });
 });
