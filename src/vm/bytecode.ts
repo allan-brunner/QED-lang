@@ -24,6 +24,7 @@ export enum OpCode {
   FALSE,              // []                    push false
   POP,                // []                    discard top of stack
   DUP,                // []                    duplicate top of stack
+  DUP_N,              // [u8 count]            duplicate top count stack items in order
 
   // Variabls and scopes
   GET_LOCAL,          // [u16 slot]            push stack[frame.base + slot]
@@ -134,6 +135,7 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.FALSE]: { name: "FALSE", operands: "none" },
   [OpCode.POP]: { name: "POP", operands: "none" },
   [OpCode.DUP]: { name: "DUP", operands: "none" },
+  [OpCode.DUP_N]: { name: "DUP_N", operands: "none" },
 
   [OpCode.GET_LOCAL]: { name: "GET_LOCAL", operands: "u16" },
   [OpCode.SET_LOCAL]: { name: "SET_LOCAL", operands: "u16" },

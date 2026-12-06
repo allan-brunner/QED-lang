@@ -1,4 +1,4 @@
-import { Expr, Stmt, TypeNode } from "./ast.js";
+import { Expr, Stmt, TypeNode, AssignTarget } from "./ast.js";
 import { Token, TokenType } from "./token.js";
 import { FuncOverload, Scope, SymbolEntry } from "./scope.js";
 import { Type, Types, commonType, isAssignable, isThrowsCompatible, isInteger, isNumeric, isOrdered, isOrderedNumeric, mangleFuncName, optionalOf, paramsEqual, promoteInteger, promoteNumeric, typeEquals, typeToString, unwrapOptional, NumericPrimitiveName, isRepresentationSubtype } from "./types.js";
@@ -1054,6 +1054,59 @@ export class TypeChecker {
     const resolved = this.inferExpr(expr, expected);
     this.exprTypes.set(expr, resolved);
     return resolved;
+  }
+
+  private checkAssignTarget(target: AssignTarget, opToken: Token): Type {
+    if (target.kind === "Identifier") {
+      const found = this.scope.lookupWithOwner(target.name);
+      if (!found) {
+        throw new TypeCheckError(`Undefined variable '${target.name}'.`, target.token);
+      }
+      const { entry, owner } = found;
+      if (entry.isConst) {
+        throw new TypeCheckError(`Cannot reassign constant '${target.name}'.`, opToken);
+      }
+      this.recordVarRead(target.name, owner);
+      this.recordHover(target.token, "variable", `let ${target.name}: ${typeToString(entry.type)}`, entry.doc);
+      return entry.type;
+    }
+
+    if (target.kind === "Index") {
+      const objType = this.checkExpr(target.object);
+      if (objType.kind === "Primitive" && objType.name === "String") {
+        throw new TypeCheckError("Cannot mutate a String by index.", opToken);
+      }
+      this.checkMutableTarget(target.object, "mutate", opToken);
+      return this.checkExpr(target);
+    }
+
+    // MemberAccess
+    const prop = target.name.lexeme;
+    let objName: string;
+    let field: FieldInfo | undefined;
+
+    if (this.initializingFieldOrder !== undefined && target.object.kind === "ThisExpr") {
+      objName = this.currentClass!.name;
+      this.exprTypes.set(target.object, { kind: "Class", name: objName });
+      field = this.checkThisFieldInInit(target.name);
+    } else {
+      const objType = this.checkExpr(target.object);
+      if (objType.kind !== "Class") {
+        throw new TypeCheckError(`Cannot assign to property of non-class type '${typeToString(objType)}'.`, opToken);
+      }
+      objName = objType.name;
+      field = this.lookupField(objName, prop);
+    }
+
+    if (!field) {
+      throw new TypeCheckError(`Class '${objName}' has no mutable field '${prop}'.`, target.name);
+    }
+    if (field.isConst) {
+      throw new TypeCheckError(`Cannot reassign constant field '${prop}'.`, opToken);
+    }
+    this.exprTypes.set(target, field.type);
+    this.recordHover(target.name, "field", `let ${objName}.${prop}: ${typeToString(field.type)}`, field.doc);
+    return field.type;
   }
 
   private checkBinary(op: Token, left: Type, right: Type): Type {
@@ -2288,6 +2341,30 @@ export class TypeChecker {
         throw new TypeCheckError(`Assignment to '${expr.target.kind}' is not implemented yet.`, expr.token);
       }
 
+      case "CompoundAssign": {
+        const targetType = this.checkAssignTarget(expr.target, expr.token);
+        const valueType = this.checkExpr(expr.value);
+        const resultType = this.checkBinary(expr.operator, targetType, valueType);
+        if (!isAssignable(resultType, targetType, this.isSubclass)) {
+          throw new TypeCheckError(
+            `Cannot assign result of '${expr.token.lexeme}' ('${typeToString(resultType)}') back to '${typeToString(targetType)}'.`,
+            expr.token
+          );
+        }
+        return targetType;
+      }
+
+      case "Update": {
+        const targetType = this.checkAssignTarget(expr.target, expr.operator);
+        if (!isOrderedNumeric(targetType)) {
+          throw new TypeCheckError(
+            `Operator '${expr.operator.lexeme}' cannot be applied to '${typeToString(targetType)}'.`,
+            expr.operator
+          );
+        }
+        return targetType;
+      }
+
       case "Binary": {
         const left = this.checkExpr(expr.left);
         const right = this.checkExpr(expr.right);
@@ -2321,6 +2398,7 @@ export class TypeChecker {
             }
             break;
           case TokenType.BANG:
+          case TokenType.NOT:
             if (isAssignable(operand, Types.Boolean, this.isSubclass)) return Types.Boolean;
             break;
           case TokenType.TILDE:

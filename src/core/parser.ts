@@ -1,5 +1,5 @@
 import { Token, TokenType } from "./token.js";
-import { Expr, FuncParam, CatchArm, Stmt, TypeNode } from "./ast.js";
+import { Expr, FuncParam, CatchArm, Stmt, TypeNode, AssignTarget } from "./ast.js";
 import { Diagnostic, ParseError } from "./diagnostics.js";
 
 enum Precedence {
@@ -88,6 +88,14 @@ export class Parser {
     return (
       first.line === second.line &&
       first.column + first.lexeme.length === second.column
+    );
+  }
+
+  private isAssignTarget(expr: Expr): expr is AssignTarget {
+    return (
+      expr.kind === "Identifier" ||
+      expr.kind === "MemberAccess" ||
+      expr.kind === "Index"
     );
   }
 
@@ -482,6 +490,69 @@ export class Parser {
     return this.parseAssignment();
   }
 
+  private matchCompoundAssignOp(): { operator: Token; assignToken: Token } | undefined {
+    const first = this.peek();
+
+    const singleMap: Partial<Record<TokenType, { type: TokenType; lexeme: string }>> = {
+      [TokenType.PLUS_EQUAL]: { type: TokenType.PLUS, lexeme: "+" },
+      [TokenType.MINUS_EQUAL]: { type: TokenType.MINUS, lexeme: "-" },
+      [TokenType.STAR_EQUAL]: { type: TokenType.STAR, lexeme: "*" },
+      [TokenType.SLASH_EQUAL]: { type: TokenType.SLASH, lexeme: "/" },
+      [TokenType.PERCENT_EQUAL]: { type: TokenType.PERCENT, lexeme: "%" },
+      [TokenType.STAR_STAR_EQUAL]: { type: TokenType.STAR_STAR, lexeme: "**" },
+      [TokenType.AMP_EQUAL]: { type: TokenType.AMP, lexeme: "&" },
+      [TokenType.PIPE_EQUAL]: { type: TokenType.PIPE, lexeme: "|" },
+      [TokenType.CARET_EQUAL]: { type: TokenType.CARET, lexeme: "^" },
+    };
+
+    const mapped = singleMap[first.type];
+    if (mapped) {
+      this.advance();
+      return {
+        operator: { ...first, type: mapped.type, lexeme: mapped.lexeme },
+        assignToken: first,
+      };
+    }
+
+    const second = this.peekNext();
+
+    // div=
+    if (first.type === TokenType.DIV && second.type === TokenType.EQUAL && this.isAdjacent(first, second)) {
+      this.advance();
+      this.advance();
+      return {
+        operator: first,
+        assignToken: { ...first, lexeme: "div=" },
+      };
+    }
+
+    // <<= and >>=
+    const third = this.tokens[this.current + 2];
+    if (
+      third &&
+      third.type === TokenType.EQUAL &&
+      this.isAdjacent(first, second) &&
+      this.isAdjacent(second, third)
+    ) {
+      if (first.type === TokenType.LESS && second.type === TokenType.LESS) {
+        this.advance(); this.advance(); this.advance();
+        return {
+          operator: { ...first, type: TokenType.LESS_LESS, lexeme: "<<" },
+          assignToken: { ...first, lexeme: "<<=" },
+        };
+      }
+      if (first.type === TokenType.GREATER && second.type === TokenType.GREATER) {
+        this.advance(); this.advance(); this.advance();
+        return {
+          operator: { ...first, type: TokenType.GREATER_GREATER, lexeme: ">>" },
+          assignToken: { ...first, lexeme: ">>=" },
+        };
+      }
+    }
+
+    return undefined;
+  }
+
   private parseAssignment(): Expr {
     if (this.allowLambda) {
       const lambda = this.tryParseLambda();
@@ -503,6 +574,21 @@ export class Parser {
       }
 
       throw new ParseError(`Invalid assignment target.`, token);
+    }
+
+    const compound = this.matchCompoundAssignOp();
+    if (compound) {
+      const value = this.parseAssignment();
+      if (this.isAssignTarget(expr)) {
+        return {
+          kind: "CompoundAssign",
+          target: expr,
+          operator: compound.operator,
+          value,
+          token: compound.assignToken,
+        };
+      }
+      throw new ParseError("Invalid assignment target.", compound.assignToken);
     }
 
     return expr;
@@ -707,9 +793,18 @@ export class Parser {
   }
 
   private parsePrefix(): Expr {
-    if (this.match(TokenType.PLUS, TokenType.MINUS, TokenType.BANG, TokenType.TILDE)) {
+    if (this.match(TokenType.PLUS, TokenType.MINUS, TokenType.BANG, TokenType.NOT, TokenType.TILDE)) {
       const operator = this.previous();
       return { kind: "Unary", operator, operand: this.parsePrecedence(Precedence.UNARY) };
+    }
+
+    if (this.match(TokenType.PLUS_PLUS, TokenType.MINUS_MINUS)) {
+      const operator = this.previous();
+      const target = this.parsePostfix();
+      if (!this.isAssignTarget(target)) {
+        throw new ParseError(`Invalid target for prefix '${operator.lexeme}'.`, operator);
+      }
+      return { kind: "Update", operator, target, prefix: true };
     }
 
     return this.parsePostfix();
@@ -725,6 +820,16 @@ export class Parser {
       } else if (this.match(TokenType.DOT)) {
         const name = this.consume(TokenType.IDENT, "Expected property or method name after '.'.");
         expr = { kind: "MemberAccess", object: expr, name };
+
+      } else if (
+        (this.check(TokenType.PLUS_PLUS) || this.check(TokenType.MINUS_MINUS)) &&
+        this.peek().line === this.previous().line
+      ) {
+        const operator = this.advance();
+        if (!this.isAssignTarget(expr)) {
+          throw new ParseError(`Invalid target for postfix '${operator.lexeme}'.`, operator);
+        }
+        expr = { kind: "Update", operator, target: expr, prefix: false };
 
       } else if (
         expr.kind !== "IntLit" &&

@@ -17,6 +17,8 @@ export interface CatchArm {
   readonly token: Token;
 }
 
+export type AssignTarget = Extract<Expr, { kind: "Identifier" | "MemberAccess" | "Index" }>;
+
 export type Stmt =
   | { readonly kind: "ImportDecl"; readonly path: Token }
   | { readonly kind: "ClassDecl"; readonly docComment?: string; readonly identifier: Token; readonly inherits?: Token; readonly members: readonly Stmt[]; }
@@ -60,6 +62,19 @@ export type Expr =
   | { readonly kind: "Unary"; readonly operator: Token; readonly operand: Expr }
   | { readonly kind: "Binary"; readonly left: Expr; readonly operator: Token; readonly right: Expr }
   | { readonly kind: "ApproxEqual"; readonly left: Expr; readonly operator: Token; readonly right: Expr; readonly withinToken: Token; readonly tolerance: Expr }
+  | {
+    readonly kind: "CompoundAssign";
+    readonly target: AssignTarget;
+    readonly operator: Token;
+    readonly value: Expr;
+    readonly token: Token;
+  }
+  | {
+    readonly kind: "Update";
+    readonly operator: Token;
+    readonly target: AssignTarget;
+    readonly prefix: boolean;
+  }
 
   // Control flow & block expressions
   | { readonly kind: "Block"; readonly statements: readonly Stmt[]; readonly returnExpr?: Expr; readonly unreachable?: readonly Stmt[]; readonly token: Token }

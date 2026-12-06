@@ -10,8 +10,6 @@ import { Compiler } from "./compiler/compiler.js";
 import { disassembleChunk } from "./vm/disassembler.js";
 import { RuntimeError, VM, valueToString } from "./vm/vm.js";
 
-const scriptDir = path.dirname(path.resolve(entryFile));
-
 function createFsModuleLoader(baseDir: string): ModuleLoader {
   return (importPath: string) => {
     const candidates = [

@@ -777,13 +777,154 @@ export class Compiler {
         return;
       }
 
+      case "CompoundAssign": {
+        const loc = locOf(expr.token);
+        const baseDepth = this.operandDepth;
+
+        if (expr.target.kind === "Identifier") {
+          const local = this.resolveLocal(expr.target.name);
+          const upvalue = local ? undefined : this.resolveUpvalue(expr.target.name);
+          const nameIdx = !local && !upvalue ? this.chunk.addConstant(V.str(expr.target.name)) : 0;
+
+          if (local) this.chunk.emitOpU16(OpCode.GET_LOCAL, local.slot, loc);
+          else if (upvalue) this.chunk.emitOpU16(OpCode.GET_UPVALUE, upvalue.index, loc);
+          else this.chunk.emitOpU16(OpCode.GET_GLOBAL, nameIdx, loc);
+
+          this.operandDepth = baseDepth + 1;
+          this.compileExpr(expr.value);
+          this.emitBinaryOp(expr.operator);
+
+          if (local) {
+            this.emitNumericCast(local.numericTag, loc);
+            this.chunk.emitOpU16(OpCode.SET_LOCAL, local.slot, loc);
+          } else if (upvalue) {
+            this.emitNumericCast(upvalue.numericTag, loc);
+            this.chunk.emitOpU16(OpCode.SET_UPVALUE, upvalue.index, loc);
+          } else {
+            this.emitNumericCast(this.root.globalNumericTags.get(expr.target.name), loc);
+            this.chunk.emitOpU16(OpCode.SET_GLOBAL, nameIdx, loc);
+          }
+          return;
+        }
+
+        if (expr.target.kind === "MemberAccess") {
+          const nameIdx = this.chunk.addConstant(V.str(expr.target.name.lexeme));
+          this.compileExpr(expr.target.object);
+          this.chunk.emitOp(OpCode.DUP, loc);
+          this.chunk.emitOpU16(OpCode.GET_PROP, nameIdx, loc);
+          this.operandDepth = baseDepth + 2;
+          this.compileExpr(expr.value);
+          this.emitBinaryOp(expr.operator);
+          const fieldTag = numericTagFromType(this.root.exprTypes?.get(expr.target));
+          this.emitNumericCast(fieldTag, loc);
+          this.chunk.emitOpU16(OpCode.SET_PROP, nameIdx, loc);
+          return;
+        }
+
+        const idxCount = expr.target.indexes.length;
+        this.compileExpr(expr.target.object);
+        for (const idx of expr.target.indexes) {
+          this.compileExpr(idx);
+        }
+        this.chunk.emitOpU8(OpCode.DUP_N, idxCount + 1, loc);
+        this.chunk.emitOpU8(OpCode.INDEX_GET, idxCount, loc);
+        this.operandDepth = baseDepth + idxCount + 2;
+        this.compileExpr(expr.value);
+        this.emitBinaryOp(expr.operator);
+        this.chunk.emitOpU8(OpCode.INDEX_SET, idxCount, loc);
+        return;
+      }
+
+      case "Update": {
+        const loc = locOf(expr.operator);
+        const mathOp = expr.operator.type === TokenType.PLUS_PLUS ? OpCode.ADD : OpCode.SUB;
+
+        if (expr.target.kind === "Identifier") {
+          const local = this.resolveLocal(expr.target.name);
+          const upvalue = local ? undefined : this.resolveUpvalue(expr.target.name);
+          const nameIdx = !local && !upvalue ? this.chunk.addConstant(V.str(expr.target.name)) : 0;
+
+          if (local) this.chunk.emitOpU16(OpCode.GET_LOCAL, local.slot, loc);
+          else if (upvalue) this.chunk.emitOpU16(OpCode.GET_UPVALUE, upvalue.index, loc);
+          else this.chunk.emitOpU16(OpCode.GET_GLOBAL, nameIdx, loc);
+
+          if (!expr.prefix) {
+            this.chunk.emitOp(OpCode.DUP, loc);
+          }
+          this.chunk.emitConstant(V.int(1), loc);
+          this.chunk.emitOp(mathOp, loc);
+
+          if (local) {
+            this.emitNumericCast(local.numericTag, loc);
+            this.chunk.emitOpU16(OpCode.SET_LOCAL, local.slot, loc);
+          } else if (upvalue) {
+            this.emitNumericCast(upvalue.numericTag, loc);
+            this.chunk.emitOpU16(OpCode.SET_UPVALUE, upvalue.index, loc);
+          } else {
+            this.emitNumericCast(this.root.globalNumericTags.get(expr.target.name), loc);
+            this.chunk.emitOpU16(OpCode.SET_GLOBAL, nameIdx, loc);
+          }
+
+          if (!expr.prefix) {
+            this.chunk.emitOp(OpCode.POP, loc);
+          }
+          return;
+        }
+
+        if (expr.target.kind === "MemberAccess") {
+          const nameIdx = this.chunk.addConstant(V.str(expr.target.name.lexeme));
+          this.compileExpr(expr.target.object);
+          this.chunk.emitOp(OpCode.DUP, loc);
+          this.chunk.emitOpU16(OpCode.GET_PROP, nameIdx, loc);
+
+          const oldSlot = expr.prefix ? -1 : this.allocTempSlot();
+          if (!expr.prefix) {
+            this.chunk.emitOpU16(OpCode.SET_LOCAL, oldSlot, loc);
+          }
+          this.chunk.emitConstant(V.int(1), loc);
+          this.chunk.emitOp(mathOp, loc);
+          const fieldTag = numericTagFromType(this.root.exprTypes?.get(expr.target));
+          this.emitNumericCast(fieldTag, loc);
+          this.chunk.emitOpU16(OpCode.SET_PROP, nameIdx, loc);
+
+          if (!expr.prefix) {
+            this.chunk.emitOp(OpCode.POP, loc);
+            this.chunk.emitOpU16(OpCode.GET_LOCAL, oldSlot, loc);
+          }
+          return;
+        }
+
+        const idxCount = expr.target.indexes.length;
+        this.compileExpr(expr.target.object);
+        for (const idx of expr.target.indexes) {
+          this.compileExpr(idx);
+        }
+        this.chunk.emitOpU8(OpCode.DUP_N, idxCount + 1, loc);
+        this.chunk.emitOpU8(OpCode.INDEX_GET, idxCount, loc);
+
+        const oldSlot = expr.prefix ? -1 : this.allocTempSlot();
+        if (!expr.prefix) {
+          this.chunk.emitOpU16(OpCode.SET_LOCAL, oldSlot, loc);
+        }
+        this.chunk.emitConstant(V.int(1), loc);
+        this.chunk.emitOp(mathOp, loc);
+        this.chunk.emitOpU8(OpCode.INDEX_SET, idxCount, loc);
+
+        if (!expr.prefix) {
+          this.chunk.emitOp(OpCode.POP, loc);
+          this.chunk.emitOpU16(OpCode.GET_LOCAL, oldSlot, loc);
+        }
+        return;
+      }
+
       case "Unary": {
         this.compileExpr(expr.operand);
         const loc = locOf(expr.operator);
         switch (expr.operator.type) {
           case TokenType.MINUS: this.chunk.emitOp(OpCode.NEG, loc); return;
           case TokenType.PLUS: this.chunk.emitOp(OpCode.POS, loc); return;
-          case TokenType.BANG: this.chunk.emitOp(OpCode.NOT, loc); return;
+          case TokenType.BANG:
+          case TokenType.NOT: this.chunk.emitOp(OpCode.NOT, loc); return;
           case TokenType.TILDE: this.chunk.emitOp(OpCode.BIT_NOT, loc); return;
           default:
             throw new Error(`Unhandled unary operator '${expr.operator.lexeme}'.`);

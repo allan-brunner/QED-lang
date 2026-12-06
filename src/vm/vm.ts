@@ -160,6 +160,14 @@ export class VM {
           case OpCode.DUP:
             this.stack.push(this.stack[this.stack.length - 1]);
             break;
+          case OpCode.DUP_N: {
+            const count = readU8();
+            const start = this.stack.length - count;
+            for (let i = 0; i < count; i++) {
+              this.stack.push(this.stack[start + i]);
+            }
+            break;
+          }
 
           case OpCode.GET_LOCAL: {
             const slot = readU16();

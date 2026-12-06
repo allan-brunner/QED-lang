@@ -25,6 +25,7 @@ export enum TokenType {
   SLASH = "SLASH",                 // /
   PERCENT = "PERCENT",             // %
   BANG = "BANG",                   // !
+  NOT = "NOT",                     // ¬
   BACKSLASH = "BACKSLASH",         // \
 
   // Bitwise operators
@@ -46,6 +47,21 @@ export enum TokenType {
   GREATER_EQUAL = "GREATER_EQUAL", // >=
   AMP_AMP = "AMP_AMP",             // &&
   PIPE_PIPE = "PIPE_PIPE",         // ||
+
+  // Compound assignation operators
+  PLUS_EQUAL = "PLUS_EQUAL",       // +=
+  MINUS_EQUAL = "MINUS_EQUAL",     // -=
+  STAR_EQUAL = "STAR_EQUAL",       // *=
+  STAR_STAR_EQUAL = "STAR_STAR_EQUAL", // **=
+  SLASH_EQUAL = "SLASH_EQUAL",     // /=
+  PERCENT_EQUAL = "PERCENT_EQUAL", // %=
+  AMP_EQUAL = "AMP_EQUAL",         // &=
+  PIPE_EQUAL = "PIPE_EQUAL",       // |=
+  CARET_EQUAL = "CARET_EQUAL",     // ^=
+
+  // Update operators
+  PLUS_PLUS = "PLUS_PLUS",         // ++
+  MINUS_MINUS = "MINUS_MINUS",     // --
 
   // Word operators
   DIV = "DIV",                     // div
