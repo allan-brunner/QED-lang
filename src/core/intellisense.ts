@@ -24,6 +24,9 @@ const KEYWORD_DOCS: ReadonlyArray<readonly [string, string]> = [
   ["func", "Declares a function or class method."],
   ["class", "Declares a class type."],
   ["inherits", "Specifies a superclass in a class declaration."],
+  ["public", "Class member visibility accessible everywhere (default)."],
+  ["protected", "Class member visibility accessible within the class and its subclasses."],
+  ["private", "Class member visibility accessible only within the declaring class."],
   ["import", "Imports a built-in module (`\"io\"`, `\"math\"`, `\"linalg\"`) or local `.qed` file."],
   ["if", "Conditional expression (`if cond { ... } else { ... }`)."],
   ["else", "Fallback branch for an `if` expression."],
@@ -160,31 +163,37 @@ export function getHover(
   return matches[0];
 }
 
-function buildMemberItems(objType: Type, checker: TypeChecker): CompletionItem[] {
+function buildMemberItems(
+  objType: Type,
+  checker: TypeChecker,
+  currentClass?: string
+): CompletionItem[] {
   const items: CompletionItem[] = [];
   const seen = new Set<string>();
 
   if (objType.kind === "Class") {
-    for (const [name, field] of checker.getClassFields(objType.name)) {
+    for (const [name, field] of checker.getClassFields(objType.name, currentClass)) {
       seen.add(name);
+      const vis = field.visibility === "public" ? "" : `${field.visibility} `;
       items.push({
         label: name,
         kind: "field",
-        detail: typeToString(field.type),
+        detail: `${vis}${typeToString(field.type)}`,
         doc: field.doc,
         insertText: name,
         sortPriority: 0,
       });
     }
 
-    for (const [name, overloads] of checker.getClassMethods(objType.name)) {
+    for (const [name, overloads] of checker.getClassMethods(objType.name, currentClass)) {
       if (name === "init") continue;
       seen.add(name);
       for (const m of overloads) {
+        const vis = m.visibility === "public" ? "" : `${m.visibility} `;
         items.push({
           label: name,
           kind: "method",
-          detail: formatOverloadDetail(m),
+          detail: `${vis}${formatOverloadDetail(m)}`,
           doc: m.doc,
           insertText: name,
           sortPriority: 1,
@@ -366,9 +375,9 @@ function buildProbeCandidates(
 
   if (trimmedBefore.endsWith(":") || trimmedBefore.endsWith("->") || trimmedBefore.endsWith("<")) {
     const angleClose = trimmedBefore.endsWith("<") ? ">" : "";
-    if (/^\s*(let|const)\b/.test(beforePrefix)) {
+    if (/^\s*(?:(?:public|protected|private)\s+)?(let|const)\b/.test(beforePrefix)) {
       candidates.push(splice(`${beforePrefix}${PROBE_IDENT}${angleClose} = None;`));
-    } else if (/^\s*func\b/.test(beforePrefix)) {
+    } else if (/^\s*(?:(?:public|protected|private)\s+)?func\b/.test(beforePrefix)) {
       candidates.push(splice(`${beforePrefix}${PROBE_IDENT}${angleClose}${closers} {}`));
     }
   }
@@ -442,7 +451,7 @@ export function getCompletions(
   const replaceStartCol = safeCol - prefix.length;
   const beforePrefix = beforeCursor.slice(0, beforeCursor.length - prefix.length);
 
-  // 2. Run probe candidates through the real TypeChecker
+  // Run probe candidates through the real TypeChecker
   const candidates = buildProbeCandidates(lines, lineIdx, beforePrefix, afterCursor);
   let checker: TypeChecker | undefined;
   let probe: CompletionProbe | undefined;
@@ -460,7 +469,7 @@ export function getCompletions(
     switch (probe.kind) {
       case "member":
         return {
-          items: filterAndSort(buildMemberItems(probe.objType, checker), prefix),
+          items: filterAndSort(buildMemberItems(probe.objType, checker, probe.currentClass), prefix),
           replaceStartCol,
           replaceEndCol: safeCol,
           triggerKind: "member",
@@ -468,12 +477,13 @@ export function getCompletions(
 
       case "super": {
         const items: CompletionItem[] = [];
-        for (const [name, overloads] of checker.getClassMethods(probe.parentClass)) {
+        for (const [name, overloads] of checker.getClassMethods(probe.parentClass, probe.currentClass, true)) {
           for (const m of overloads) {
+            const vis = m.visibility === "public" ? "" : `${m.visibility} `;
             items.push({
               label: name,
               kind: "method",
-              detail: formatOverloadDetail(m),
+              detail: `${vis}${formatOverloadDetail(m)}`,
               doc: m.doc,
               insertText: name,
               sortPriority: name === "init" ? 1 : 0,
@@ -519,7 +529,7 @@ export function getCompletions(
 
   if (trimmedBefore.endsWith(":") || trimmedBefore.endsWith("->")) {
     const items = fallbackChecker
-      ? buildTypeItems(fallbackChecker, /^\s*func\b/.test(beforePrefix))
+      ? buildTypeItems(fallbackChecker, /^\s*(?:(?:public|protected|private)\s+)?func\b/.test(beforePrefix))
       : [...BUILTIN_TYPE_DOCS.entries()].map(([name, doc]) => ({
         label: name,
         kind: "type" as const,

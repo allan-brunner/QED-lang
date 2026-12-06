@@ -577,6 +577,32 @@ describe("Parser - Declarations & Statements", () => {
     expect(stmts[2]).toMatchObject({ kind: "VarDecl", name: { lexeme: "after" } });
   });
 
+  it("parses public, protected, and private class member modifiers, preserves doc comments, and rejects invalid placement", () => {
+    const { stmts, diagnostics } = parseProgram(`
+      class Secret {
+        /// Private field doc
+        private let hidden: Int = 1;
+        protected const shared: Int = 2;
+        public func get(): Int => this.hidden;
+        func defaultPub(): Int => this.shared;
+      }
+    `);
+    expect(diagnostics).toEqual([]);
+    expect(stmts[0]).toMatchObject({
+      kind: "ClassDecl",
+      members: [
+        { kind: "VarDecl", visibility: "private", docComment: "Private field doc", name: { lexeme: "hidden" } },
+        { kind: "VarDecl", visibility: "protected", isConst: true, name: { lexeme: "shared" } },
+        { kind: "FuncDecl", visibility: "public", identifier: { lexeme: "get" } },
+        { kind: "FuncDecl", visibility: "public", identifier: { lexeme: "defaultPub" } },
+      ],
+    });
+
+    expect(parseProgram("private let x = 1;").diagnostics[0].message).toMatch(/only be used on class members/);
+    expect(parseProgram("protected func f() => 1;").diagnostics[0].message).toMatch(/only be used on class members/);
+    expect(parseProgram("class A { private public let x = 1; }").diagnostics[0].message).toMatch(/Duplicate visibility/);
+  });
+
   it("parses return, break (with and without value), and continue statements", () => {
     const stmts = parseProgram(`
       return;

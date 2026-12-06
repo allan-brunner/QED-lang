@@ -73,6 +73,9 @@ export enum TokenType {
 
   // Declaration & control-flow keywords
   IMPORT = "IMPORT",
+  PUBLIC = "PUBLIC",
+  PROTECTED = "PROTECTED",
+  PRIVATE = "PRIVATE",
   CLASS = "CLASS",
   INHERITS = "INHERITS",
   FUNC = "FUNC",
@@ -146,6 +149,9 @@ export const KEYWORDS: ReadonlyMap<string, TokenType> = new Map<string, TokenTyp
 
   // Keywords
   import: TokenType.IMPORT,
+  public: TokenType.PUBLIC,
+  protected: TokenType.PROTECTED,
+  private: TokenType.PRIVATE,
   class: TokenType.CLASS,
   inherits: TokenType.INHERITS,
   func: TokenType.FUNC,

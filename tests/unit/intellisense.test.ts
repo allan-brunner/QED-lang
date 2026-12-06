@@ -98,4 +98,64 @@ describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
     expect(impComp.triggerKind).toBe("import");
     expect(impComp.items.map((i) => i.label)).toEqual(expect.arrayContaining(["linalg", "lib_vec"]));
   });
+
+  it("filters member and super completions by visibility and shows modifiers on hover", () => {
+    const base = [
+      `class Base {`,
+      `  /// Secret value.`,
+      `  private let secret: Int = 1;`,
+      `  protected let shared: Int = 2;`,
+      `  let open: Int = 3;`,
+      `  private func hidden(): Int => this.secret;`,
+      `  protected func helper(): Int => this.shared;`,
+      `  func pub(): Int => this.open;`,
+      `  func insideBase(): Int {`,
+      `    this.secret`,
+      `  }`,
+      `}`,
+      `class Sub inherits Base {`,
+      `  func insideSub(): Int {`,
+      `    this.shared`,
+      `  }`,
+      `  func callSuper(): Int {`,
+      `    super.helper()`,
+      `  }`,
+      `}`,
+      `let s = Sub();`,
+      `let v = s.open;`,
+    ].join("\n");
+
+    // Hover preserves doc comments and non-default visibility
+    const hSecret = getHover(base, 10, 10);
+    expect(hSecret?.signature).toBe("private let Base.secret: Int");
+    expect(hSecret?.doc).toBe("Secret value.");
+
+    // Inside Base: sees private, protected, and public
+    const inBase = getCompletions(base.replace("    this.secret", "    this."), 10, 10);
+    expect(inBase.items.map((i) => i.label)).toEqual(
+      expect.arrayContaining(["secret", "shared", "open", "hidden", "helper", "pub"])
+    );
+
+    // Inside Sub: sees protected and public, hides parent's private
+    const inSub = getCompletions(base.replace("    this.shared", "    this."), 15, 10);
+    const subLabels = inSub.items.map((i) => i.label);
+    expect(subLabels).toEqual(expect.arrayContaining(["shared", "open", "helper", "pub"]));
+    expect(subLabels).not.toContain("secret");
+    expect(subLabels).not.toContain("hidden");
+
+    // super. inside Sub: sees protected and public methods, hides private
+    const onSuper = getCompletions(base.replace("    super.helper()", "    super."), 18, 11);
+    const superLabels = onSuper.items.map((i) => i.label);
+    expect(superLabels).toEqual(expect.arrayContaining(["helper", "pub"]));
+    expect(superLabels).not.toContain("hidden");
+
+    // Outside classes: only public
+    const external = getCompletions(base.replace("let v = s.open;", "s."), 22, 3);
+    const extLabels = external.items.map((i) => i.label);
+    expect(extLabels).toEqual(expect.arrayContaining(["open", "pub"]));
+    expect(extLabels).not.toContain("secret");
+    expect(extLabels).not.toContain("shared");
+    expect(extLabels).not.toContain("hidden");
+    expect(extLabels).not.toContain("helper");
+  });
 });

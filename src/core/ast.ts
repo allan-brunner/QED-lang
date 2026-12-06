@@ -18,16 +18,17 @@ export interface CatchArm {
 }
 
 export type AssignTarget = Extract<Expr, { kind: "Identifier" | "MemberAccess" | "Index" }>;
+export type Visibility = "public" | "protected" | "private";
 
 export type Stmt =
   | { readonly kind: "ImportDecl"; readonly path: Token }
   | { readonly kind: "ClassDecl"; readonly docComment?: string; readonly identifier: Token; readonly inherits?: Token; readonly members: readonly Stmt[]; }
-  | { readonly kind: "FuncDecl"; readonly docComment?: string; readonly identifier: Token; readonly hasParens: boolean; readonly params: readonly FuncParam[]; readonly returnType?: TypeNode; readonly throwsType?: TypeNode; readonly body: Expr; }
+  | { readonly kind: "FuncDecl"; readonly docComment?: string; readonly visibility?: Visibility; readonly identifier: Token; readonly hasParens: boolean; readonly params: readonly FuncParam[]; readonly returnType?: TypeNode; readonly throwsType?: TypeNode; readonly body: Expr; }
   | { readonly kind: "ThrowStmt"; readonly value: Expr; readonly token: Token }
   | { readonly kind: "ContinueStmt"; readonly token: Token }
   | { readonly kind: "BreakStmt"; readonly returned?: Expr; readonly token: Token }
   | { readonly kind: "ReturnStmt"; readonly returned?: Expr; readonly token: Token }
-  | { readonly kind: "VarDecl"; readonly docComment?: string; readonly isConst: boolean; readonly name: Token; readonly typeAnnotation?: TypeNode; readonly initializer: Expr; }
+  | { readonly kind: "VarDecl"; readonly docComment?: string; readonly visibility?: Visibility; readonly isConst: boolean; readonly name: Token; readonly typeAnnotation?: TypeNode; readonly initializer: Expr; }
   | { readonly kind: "ExprStmt"; readonly expr: Expr; readonly hasSemicolon: boolean }
   ;
 

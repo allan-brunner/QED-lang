@@ -447,3 +447,251 @@ describe("TypeChecker - Exhaustive Edge Cases", () => {
     }
   });
 });
+
+describe("TypeChecker - Class Member Visibility (public, protected, private)", () => {
+  it("enforces public, protected, and private access across same-class, subclass, sibling, and external scopes", () => {
+    expect(
+      check(`
+        class Base {
+          private let secret: Int = 10;
+          protected let shared: Int = 20;
+          public let open: Int = 30;
+          let defaultOpen: Int = 40;
+
+          private let derivedSecret: Int = this.secret + 1;
+
+          private func secretHelper(): Int => this.secret;
+          protected func sharedHelper(): Int => this.shared;
+
+          // Class-private: another instance of the same class is accessible
+          func addSecret(other: Base): Int {
+            other.secret = other.secret + 1;
+            other.secret += 1;
+            other.secret++;
+            let fn = () => this.secretHelper() + other.secret;
+            return fn();
+          }
+        }
+
+        class Sub inherits Base {
+          let fromParent: Int = this.shared + 1;
+
+          // Widening protected -> public on override is allowed
+          public func sharedHelper(): Int => super.sharedHelper() + this.shared;
+
+          func readPeer(peer: Sub): Int {
+            peer.shared += 1;
+            return this.shared + peer.shared;
+          }
+        }
+
+        let b = Base();
+        let s = Sub();
+        let ok1: Int = b.open + b.defaultOpen + b.addSecret(b);
+        let ok2: Int = s.sharedHelper() + s.readPeer(s);
+      `).diagnostics
+    ).toEqual([]);
+
+    // External access to private and protected members (reads, calls, writes, +=, ++)
+    expect(check("class A { private let x = 1; } let a = A(); let v = a.x;").diagnostics[0].message)
+      .toMatch(/Cannot access private field 'x' of class 'A'/);
+    expect(check("class A { private let x = 1; } let a = A(); a.x = 2;").diagnostics[0].message)
+      .toMatch(/Cannot access private field 'x' of class 'A'/);
+    expect(check("class A { private let x = 1; } let a = A(); a.x += 1;").diagnostics[0].message)
+      .toMatch(/Cannot access private field 'x' of class 'A'/);
+    expect(check("class A { private func f(): Int => 1; } let a = A(); let v = a.f();").diagnostics[0].message)
+      .toMatch(/Cannot access private method 'f' of class 'A'/);
+
+    expect(check("class A { protected let x = 1; } let a = A(); let v = a.x;").diagnostics[0].message)
+      .toMatch(/Cannot access protected field 'x'/);
+    expect(check("class A { protected let x = 1; } let a = A(); a.x = 2;").diagnostics[0].message)
+      .toMatch(/Cannot access protected field 'x'/);
+    expect(check("class A { protected let x = 1; } let a = A(); a.x++;").diagnostics[0].message)
+      .toMatch(/Cannot access protected field 'x'/);
+    expect(check("class A { protected func f(): Int => 1; } let a = A(); let v = a.f();").diagnostics[0].message)
+      .toMatch(/Cannot access protected method 'f'/);
+
+    // Subclass cannot access parent's private fields, methods, super methods, or in field init
+    expect(check(`
+      class P { private let x = 1; }
+      class C inherits P { func get(): Int => this.x; }
+    `).diagnostics[0].message).toMatch(/Cannot access private field 'x' of class 'P'/);
+
+    expect(check(`
+      class P { private let x = 1; }
+      class C inherits P { let y: Int = this.x; }
+    `).diagnostics[0].message).toMatch(/Cannot access private field 'x' of class 'P'/);
+
+    expect(check(`
+      class P { private func f(): Int => 1; }
+      class C inherits P { func g(): Int => super.f(); }
+    `).diagnostics[0].message).toMatch(/Cannot access private method 'f' of class 'P'/);
+
+    // Protected receiver soundness: Sub cannot access protected member through an arbitrary Base or sibling
+    expect(check(`
+      class P { protected let x = 1; }
+      class C1 inherits P { func bad(p: P): Int => p.x; }
+    `).diagnostics[0].message).toMatch(/only accessible through an instance of 'C1'/);
+
+    expect(check(`
+      class P { protected let x = 1; }
+      class C1 inherits P { func bad(c2: C2): Int => c2.x; }
+      class C2 inherits P {}
+    `).diagnostics[0].message).toMatch(/only accessible through an instance of 'C1'/);
+
+    // Override visibility narrowing rejected
+    expect(check(`
+      class P { public func f(): Int => 1; }
+      class C inherits P { protected func f(): Int => 2; }
+    `).diagnostics[0].message).toMatch(/cannot narrow visibility/);
+
+    expect(check(`
+      class P { protected func f(): Int => 1; }
+      class C inherits P { private func f(): Int => 2; }
+    `).diagnostics[0].message).toMatch(/cannot narrow visibility/);
+
+    // Constructor visibility (private & protected init)
+    expect(check(`
+      class Singleton {
+        private func init() {}
+        func make(): Singleton => Singleton();
+      }
+      let bad = Singleton();
+    `).diagnostics[0].message).toMatch(/Cannot access private constructor 'init'/);
+
+    expect(check(`
+      class Base { protected func init() {} }
+      class Sub inherits Base { func init() { super.init(); } }
+      let ok = Sub();
+    `).diagnostics).toEqual([]);
+
+    expect(check(`
+      class Base { protected func init() {} }
+      let bad = Base();
+    `).diagnostics[0].message).toMatch(/Cannot access protected constructor 'init'/);
+  });
+});
+
+describe("TypeChecker - Class Member Visibility (public, protected, private)", () => {
+  it("enforces public, protected, and private access across same-class, subclass, sibling, and external scopes", () => {
+    expect(
+      check(`
+        class Base {
+          private let secret: Int = 10;
+          protected let shared: Int = 20;
+          public let open: Int = 30;
+          let defaultOpen: Int = 40;
+
+          private let derivedSecret: Int = this.secret + 1;
+
+          private func secretHelper(): Int => this.secret;
+          protected func sharedHelper(): Int => this.shared;
+
+          // Class-private: another instance of the same class is accessible
+          func addSecret(other: Base): Int {
+            other.secret = other.secret + 1;
+            other.secret += 1;
+            other.secret++;
+            let fn = () => this.secretHelper() + other.secret;
+            return fn();
+          }
+        }
+
+        class Sub inherits Base {
+          let fromParent: Int = this.shared + 1;
+
+          // Widening protected -> public on override is allowed
+          public func sharedHelper(): Int => super.sharedHelper() + this.shared;
+
+          func readPeer(peer: Sub): Int {
+            peer.shared += 1;
+            return this.shared + peer.shared;
+          }
+        }
+
+        let b = Base();
+        let s = Sub();
+        let ok1: Int = b.open + b.defaultOpen + b.addSecret(b);
+        let ok2: Int = s.sharedHelper() + s.readPeer(s);
+      `).diagnostics
+    ).toEqual([]);
+
+    // External access to private and protected members (reads, calls, writes, +=, ++)
+    expect(check("class A { private let x = 1; } let a = A(); let v = a.x;").diagnostics[0].message)
+      .toMatch(/Cannot access private field 'x' of class 'A'/);
+    expect(check("class A { private let x = 1; } let a = A(); a.x = 2;").diagnostics[0].message)
+      .toMatch(/Cannot access private field 'x' of class 'A'/);
+    expect(check("class A { private let x = 1; } let a = A(); a.x += 1;").diagnostics[0].message)
+      .toMatch(/Cannot access private field 'x' of class 'A'/);
+    expect(check("class A { private func f(): Int => 1; } let a = A(); let v = a.f();").diagnostics[0].message)
+      .toMatch(/Cannot access private method 'f' of class 'A'/);
+
+    expect(check("class A { protected let x = 1; } let a = A(); let v = a.x;").diagnostics[0].message)
+      .toMatch(/Cannot access protected field 'x'/);
+    expect(check("class A { protected let x = 1; } let a = A(); a.x = 2;").diagnostics[0].message)
+      .toMatch(/Cannot access protected field 'x'/);
+    expect(check("class A { protected let x = 1; } let a = A(); a.x++;").diagnostics[0].message)
+      .toMatch(/Cannot access protected field 'x'/);
+    expect(check("class A { protected func f(): Int => 1; } let a = A(); let v = a.f();").diagnostics[0].message)
+      .toMatch(/Cannot access protected method 'f'/);
+
+    // Subclass cannot access parent's private fields, methods, super methods, or in field init
+    expect(check(`
+      class P { private let x = 1; }
+      class C inherits P { func get(): Int => this.x; }
+    `).diagnostics[0].message).toMatch(/Cannot access private field 'x' of class 'P'/);
+
+    expect(check(`
+      class P { private let x = 1; }
+      class C inherits P { let y: Int = this.x; }
+    `).diagnostics[0].message).toMatch(/Cannot access private field 'x' of class 'P'/);
+
+    expect(check(`
+      class P { private func f(): Int => 1; }
+      class C inherits P { func g(): Int => super.f(); }
+    `).diagnostics[0].message).toMatch(/Cannot access private method 'f' of class 'P'/);
+
+    // Protected receiver soundness: Sub cannot access protected member through an arbitrary Base or sibling
+    expect(check(`
+      class P { protected let x = 1; }
+      class C1 inherits P { func bad(p: P): Int => p.x; }
+    `).diagnostics[0].message).toMatch(/only accessible through an instance of 'C1'/);
+
+    expect(check(`
+      class P { protected let x = 1; }
+      class C1 inherits P { func bad(c2: C2): Int => c2.x; }
+      class C2 inherits P {}
+    `).diagnostics[0].message).toMatch(/only accessible through an instance of 'C1'/);
+
+    // Override visibility narrowing rejected
+    expect(check(`
+      class P { public func f(): Int => 1; }
+      class C inherits P { protected func f(): Int => 2; }
+    `).diagnostics[0].message).toMatch(/cannot narrow visibility/);
+
+    expect(check(`
+      class P { protected func f(): Int => 1; }
+      class C inherits P { private func f(): Int => 2; }
+    `).diagnostics[0].message).toMatch(/cannot narrow visibility/);
+
+    // Constructor visibility (private & protected init)
+    expect(check(`
+      class Singleton {
+        private func init() {}
+        func make(): Singleton => Singleton();
+      }
+      let bad = Singleton();
+    `).diagnostics[0].message).toMatch(/Cannot access private constructor 'init'/);
+
+    expect(check(`
+      class Base { protected func init() {} }
+      class Sub inherits Base { func init() { super.init(); } }
+      let ok = Sub();
+    `).diagnostics).toEqual([]);
+
+    expect(check(`
+      class Base { protected func init() {} }
+      let bad = Base();
+    `).diagnostics[0].message).toMatch(/Cannot access protected constructor 'init'/);
+  });
+});

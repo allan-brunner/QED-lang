@@ -336,7 +336,8 @@ export class Compiler {
       child.operandDepth = 1;
       child.compileExpr(field.initializer);
       child.emitNumericCast(numericTagOf(field.typeAnnotation), loc);
-      const nameIdx = child.chunk.addConstant(V.str(field.name.lexeme));
+      const fieldKey = this.root.resolvedNames?.get(field) ?? field.name.lexeme;
+      const nameIdx = child.chunk.addConstant(V.str(fieldKey));
       child.chunk.emitOpU16(OpCode.SET_PROP, nameIdx, loc);
       child.chunk.emitOp(OpCode.POP, loc);
       child.operandDepth = 0;
@@ -749,7 +750,8 @@ export class Compiler {
           this.compileExpr(expr.value);
           const fieldTag = numericTagFromType(this.root.exprTypes?.get(expr.target));
           this.emitNumericCast(fieldTag, loc);
-          const nameIdx = this.chunk.addConstant(V.str(expr.target.name.lexeme));
+          const propKey = this.root.resolvedNames?.get(expr.target) ?? expr.target.name.lexeme;
+          const nameIdx = this.chunk.addConstant(V.str(propKey));
           this.chunk.emitOpU16(OpCode.SET_PROP, nameIdx, loc);
           return;
         }
@@ -808,7 +810,8 @@ export class Compiler {
         }
 
         if (expr.target.kind === "MemberAccess") {
-          const nameIdx = this.chunk.addConstant(V.str(expr.target.name.lexeme));
+          const propKey = this.root.resolvedNames?.get(expr.target) ?? expr.target.name.lexeme;
+          const nameIdx = this.chunk.addConstant(V.str(propKey));
           this.compileExpr(expr.target.object);
           this.chunk.emitOp(OpCode.DUP, loc);
           this.chunk.emitOpU16(OpCode.GET_PROP, nameIdx, loc);
@@ -872,7 +875,8 @@ export class Compiler {
         }
 
         if (expr.target.kind === "MemberAccess") {
-          const nameIdx = this.chunk.addConstant(V.str(expr.target.name.lexeme));
+          const propKey = this.root.resolvedNames?.get(expr.target) ?? expr.target.name.lexeme;
+          const nameIdx = this.chunk.addConstant(V.str(propKey));
           this.compileExpr(expr.target.object);
           this.chunk.emitOp(OpCode.DUP, loc);
           this.chunk.emitOpU16(OpCode.GET_PROP, nameIdx, loc);

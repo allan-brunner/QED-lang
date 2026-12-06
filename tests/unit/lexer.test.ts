@@ -124,6 +124,18 @@ describe("Lexer - Keywords, Built-in Types & Identifiers", () => {
     ]);
   });
 
+  it("recognizes public, protected, and private visibility keywords without breaking prefixed identifiers", () => {
+    const tokens = tokenize("public protected private publicKey private_id");
+    expect(tokens.map((t) => [t.type, t.lexeme])).toEqual([
+      [TokenType.PUBLIC, "public"],
+      [TokenType.PROTECTED, "protected"],
+      [TokenType.PRIVATE, "private"],
+      [TokenType.IDENT, "publicKey"],
+      [TokenType.IDENT, "private_id"],
+      [TokenType.EOF, ""],
+    ]);
+  });
+
   it("recognizes all built-in type keywords", () => {
     const code = "Boolean Int BigInt Float Double String Vector Matrix Complex List Set Deque Heap Map";
     expect(typesOf(code)).toEqual([

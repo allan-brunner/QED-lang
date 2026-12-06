@@ -823,6 +823,55 @@ describe("VM & Compiler - Overloading, Overriding & super", () => {
     expect(vm.getGlobal("cloned")).toMatchObject({ kind: "Instance" });
   });
 
+  it("isolates private fields and methods across inheritance via compile-time mangling", () => {
+    const { vm } = runQED(`
+      class Parent {
+        private let x: Int = 10;
+        private let doubled: Int = this.x * 2;
+        protected let shared: Int = 5;
+
+        private func compute(): Int => this.x + this.doubled;
+
+        func bumpParent(delta: Int): Int {
+          this.x += delta;
+          this.x++;
+          return this.compute();
+        }
+        func readParent(): Int => this.x;
+        func parentCompute(): Int => this.compute();
+      }
+
+      class Child inherits Parent {
+        // Declaring same names as Parent's private members must not collide
+        private let x: String = "child";
+        private func compute(): String => this.x + ":" + this.shared.toString;
+
+        func readChild(): String => this.compute();
+        func bumpShared(): Int {
+          this.shared += 7;
+          return this.shared;
+        }
+      }
+
+      let c = Child();
+      let pBefore = c.readParent();
+      let pAfter = c.bumpParent(4);   // Parent.x becomes 10 + 4 + 1 = 15; 15 + 20 = 35
+      let pFinal = c.readParent();
+      let cBefore = c.readChild();
+      let sAfter = c.bumpShared();    // shared becomes 12
+      let cAfter = c.readChild();
+      let pCompute = c.parentCompute();
+    `);
+
+    expect(vm.getGlobal("pBefore")).toEqual({ kind: "Int", value: 10 });
+    expect(vm.getGlobal("pAfter")).toEqual({ kind: "Int", value: 35 });
+    expect(vm.getGlobal("pFinal")).toEqual({ kind: "Int", value: 15 });
+    expect(vm.getGlobal("cBefore")).toEqual({ kind: "String", value: "child:5" });
+    expect(vm.getGlobal("sAfter")).toEqual({ kind: "Int", value: 12 });
+    expect(vm.getGlobal("cAfter")).toEqual({ kind: "String", value: "child:12" });
+    expect(vm.getGlobal("pCompute")).toEqual({ kind: "Int", value: 35 });
+  });
+
   it("rejects incompatible overrides, field shadowing, and ambiguous overload calls", () => {
     const badOverride = analyze(`
       class Base { func f(x: Int): Int => x; }
