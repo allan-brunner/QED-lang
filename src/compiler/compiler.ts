@@ -315,7 +315,7 @@ export class Compiler {
       fnType?.kind === "Function"
         ? numericTagFromType(fnType.returnType)
         : numericTagOf(expr.returnType);
-    const child = new Compiler(this, returnTag, this.superClassName);
+    const child = new Compiler(this, returnTag);
     const loc = locOf(expr.token);
 
     expr.params.forEach((param, i) => {

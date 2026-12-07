@@ -77,7 +77,7 @@ function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: bo
     return;
   }
 
-  const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes, analysis.modules, analysis.resolvedNames, analysis.coercions);
+  const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes, analysis.modules, analysis.resolvedNames, analysis.coercions, analysis.structTraits);
 
   if (options.showDisasm) {
     console.log(disassembleChunk(proto.chunk, displayName));
