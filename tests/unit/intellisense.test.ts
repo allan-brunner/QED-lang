@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest";
 import { getCompletions, getHover } from "../../src/core/intellisense.js";
 
 describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
-  it("resolves /// doc comments and signatures on hover for variables, functions, classes, and builtins", () => {
+  it("resolves /// doc comments and signatures on hover for variables, functions, structs, and builtins", () => {
     const code = [
       `import "linalg";`,
       `/// Unit identity matrix.`,
       `const I = identity(3);`,
       `/// A 2D point.`,
-      `class Point {`,
+      `struct Point {`,
       `  /// Horizontal coordinate.`,
       `  let x: Double = 0.0;`,
       `  /// Distance from origin.`,
@@ -27,8 +27,8 @@ describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
     expect(hBuiltinFn?.kind).toBe("function");
     expect(hBuiltinFn?.doc).toContain("identity matrix");
 
-    const hClass = getHover(code, 11, 10); // `Point` in `Point()`
-    expect(hClass?.doc).toBe("A 2D point.");
+    const hStruct = getHover(code, 11, 10); // `Point` in `Point()`
+    expect(hStruct?.doc).toBe("A 2D point.");
 
     const hMethod = getHover(code, 12, 12); // `dist` in `p.dist()`
     expect(hMethod?.kind).toBe("method");
@@ -40,32 +40,41 @@ describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
     expect(hMatrixProp?.doc).toContain("Determinant");
   });
 
-  it("provides dot completions for Matrix, custom classes, and super on incomplete lines", () => {
+  it("provides dot completions for Matrix, traits, and static struct members on incomplete lines", () => {
     const code = [
       `import "linalg";`,
-      `class Base {`,
+      `trait Base {`,
       `  /// Base greeting.`,
-      `  func greet(): String => "hi";`,
+      `  func greet(): String;`,
       `}`,
-      `class Child inherits Base {`,
+      `struct Child : Base {`,
       `  let label: String = "ok";`,
-      `  func test(): String {`,
+      `  /// Creates a default Child.`,
+      `  static func make(): Child => Child();`,
+      `  func greet(): String => "hi";`,
+      `  func test(b: Base): String {`,
       `    let m = identity(2);`,
       `    m.`,
       `  }`,
       `}`,
     ].join("\n");
 
-    const matComp = getCompletions(code, 10, 7); // right after `m.`
+    const matComp = getCompletions(code, 13, 7); // right after `m.`
     expect(matComp.triggerKind).toBe("member");
     const matLabels = matComp.items.map((i) => i.label);
     expect(matLabels).toEqual(expect.arrayContaining(["rows", "cols", "T", "det", "inv", "trace", "toString"]));
 
-    const superCode = code.replace("    m.", "    super.gr");
-    const superComp = getCompletions(superCode, 10, 13); // after `super.gr`
-    expect(superComp.triggerKind).toBe("member");
-    expect(superComp.items[0]?.label).toBe("greet");
-    expect(superComp.items[0]?.doc).toBe("Base greeting.");
+    const traitCode = code.replace("    m.", "    b.gr");
+    const traitComp = getCompletions(traitCode, 13, 9); // after `b.gr`
+    expect(traitComp.triggerKind).toBe("member");
+    expect(traitComp.items[0]?.label).toBe("greet");
+    expect(traitComp.items[0]?.doc).toBe("Base greeting.");
+
+    const staticCode = code.replace("    m.", "    Child.ma");
+    const staticComp = getCompletions(staticCode, 13, 13); // after `Child.ma`
+    expect(staticComp.triggerKind).toBe("member");
+    expect(staticComp.items[0]?.label).toBe("make");
+    expect(staticComp.items[0]?.doc).toBe("Creates a default Child.");
   });
 
   it("provides lexical local completions, type completions, and import completions", () => {
@@ -99,63 +108,58 @@ describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
     expect(impComp.items.map((i) => i.label)).toEqual(expect.arrayContaining(["linalg", "lib_vec"]));
   });
 
-  it("filters member and super completions by visibility and shows modifiers on hover", () => {
+  it("filters instance and static completions by visibility and shows modifiers on hover", () => {
     const base = [
-      `class Base {`,
+      `struct Box {`,
       `  /// Secret value.`,
       `  private let secret: Int = 1;`,
-      `  protected let shared: Int = 2;`,
+      `  public private(set) let shared: Int = 2;`,
       `  let open: Int = 3;`,
+      `  /// Default box.`,
+      `  public static const zero: Box = Box();`,
+      `  private static const secretStatic: Int = 99;`,
       `  private func hidden(): Int => this.secret;`,
-      `  protected func helper(): Int => this.shared;`,
       `  func pub(): Int => this.open;`,
-      `  func insideBase(): Int {`,
+      `  func insideBox(): Int {`,
       `    this.secret`,
       `  }`,
-      `}`,
-      `class Sub inherits Base {`,
-      `  func insideSub(): Int {`,
-      `    this.shared`,
-      `  }`,
-      `  func callSuper(): Int {`,
-      `    super.helper()`,
+      `  func insideStatic(): Int {`,
+      `    Box.secretStatic`,
       `  }`,
       `}`,
-      `let s = Sub();`,
-      `let v = s.open;`,
+      `let b = Box();`,
+      `let v = b.open;`,
+      `let z = Box.zero;`,
     ].join("\n");
 
     // Hover preserves doc comments and non-default visibility
-    const hSecret = getHover(base, 10, 10);
-    expect(hSecret?.signature).toBe("private let Base.secret: Int");
+    const hSecret = getHover(base, 12, 10);
+    expect(hSecret?.signature).toBe("private let Box.secret: Int");
     expect(hSecret?.doc).toBe("Secret value.");
 
-    // Inside Base: sees private, protected, and public
-    const inBase = getCompletions(base.replace("    this.secret", "    this."), 10, 10);
-    expect(inBase.items.map((i) => i.label)).toEqual(
-      expect.arrayContaining(["secret", "shared", "open", "hidden", "helper", "pub"])
+    // Inside Box: sees private, private(set), and public instance members
+    const inBox = getCompletions(base.replace("    this.secret", "    this."), 12, 10);
+    expect(inBox.items.map((i) => i.label)).toEqual(
+      expect.arrayContaining(["secret", "shared", "open", "hidden", "pub"])
     );
 
-    // Inside Sub: sees protected and public, hides parent's private
-    const inSub = getCompletions(base.replace("    this.shared", "    this."), 15, 10);
-    const subLabels = inSub.items.map((i) => i.label);
-    expect(subLabels).toEqual(expect.arrayContaining(["shared", "open", "helper", "pub"]));
-    expect(subLabels).not.toContain("secret");
-    expect(subLabels).not.toContain("hidden");
+    // Inside Box on static access: sees both public and private static members
+    const inBoxStatic = getCompletions(base.replace("    Box.secretStatic", "    Box."), 15, 9);
+    expect(inBoxStatic.items.map((i) => i.label)).toEqual(
+      expect.arrayContaining(["zero", "secretStatic"])
+    );
 
-    // super. inside Sub: sees protected and public methods, hides private
-    const onSuper = getCompletions(base.replace("    super.helper()", "    super."), 18, 11);
-    const superLabels = onSuper.items.map((i) => i.label);
-    expect(superLabels).toEqual(expect.arrayContaining(["helper", "pub"]));
-    expect(superLabels).not.toContain("hidden");
-
-    // Outside classes: only public
-    const external = getCompletions(base.replace("let v = s.open;", "s."), 22, 3);
+    // Outside Box on instance: sees public & private(set), hides private
+    const external = getCompletions(base.replace("let v = b.open;", "b."), 19, 3);
     const extLabels = external.items.map((i) => i.label);
-    expect(extLabels).toEqual(expect.arrayContaining(["open", "pub"]));
+    expect(extLabels).toEqual(expect.arrayContaining(["shared", "open", "pub"]));
     expect(extLabels).not.toContain("secret");
-    expect(extLabels).not.toContain("shared");
     expect(extLabels).not.toContain("hidden");
-    expect(extLabels).not.toContain("helper");
+
+    // Outside Box on static access: sees public static, hides private static
+    const extStatic = getCompletions(base.replace("let z = Box.zero;", "Box."), 20, 5);
+    const extStaticLabels = extStatic.items.map((i) => i.label);
+    expect(extStaticLabels).toContain("zero");
+    expect(extStaticLabels).not.toContain("secretStatic");
   });
 });

@@ -19,10 +19,12 @@ export interface FunctionProto {
   readonly upvalues: readonly UpvalueDesc[];
 }
 
-export interface QClass {
+export interface QStruct {
   readonly name: string;
-  parent?: QClass;
+  readonly traits: Set<string>;
   readonly methods: Map<string, QValue>;
+  readonly staticFields: Map<string, QValue>;
+  readonly staticMethods: Map<string, QValue>;
   fieldInit?: FunctionProto;
 }
 
@@ -49,8 +51,9 @@ export type QValue =
   | { readonly kind: "Function"; readonly proto: FunctionProto; readonly upvalues: Upvalue[] }
   | { readonly kind: "NativeFunc"; readonly name: string; readonly fn: NativeFn }
   | { readonly kind: "BoundMethod"; readonly receiver: QValue; readonly method: QValue }
-  | { readonly kind: "Class"; readonly klass: QClass }
-  | { readonly kind: "Instance"; readonly klass: QClass; readonly fields: Map<string, QValue> };
+  | { readonly kind: "Struct"; readonly struct: QStruct }
+  | { readonly kind: "Trait"; readonly name: string }
+  | { readonly kind: "Instance"; readonly struct: QStruct; readonly fields: Map<string, QValue> };
 
 export const V = {
   int: (value: number): QValue => ({ kind: "Int", value: Math.trunc(value) }),

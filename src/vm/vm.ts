@@ -22,7 +22,7 @@ import {
 } from "./ops.js";
 import { PlotCallback } from "./plot.js";
 import { getBuiltinProp, loadBuiltinModule, registerCollectionConstructors, registerBuiltinErrors } from "./stdlib.js";
-import { FunctionProto, QClass, QValue, Upvalue, V } from "./value.js";
+import { FunctionProto, QStruct, QValue, Upvalue, V } from "./value.js";
 
 export { RuntimeError, valueToString };
 
@@ -217,41 +217,6 @@ export class VM {
             break;
           }
 
-          case OpCode.GET_SUPER: {
-            const prop = readStringConst();
-            const superVal = this.pop(loc);
-            const receiver = this.pop(loc);
-            if (superVal.kind !== "Class") {
-              throw new RuntimeError("Corrupt bytecode: GET_SUPER expects Class.", loc, "Fatal");
-            }
-            const method = this.lookupClassMethod(superVal.klass, prop);
-            if (!method) {
-              throw new RuntimeError(
-                `Superclass '${superVal.klass.name}' has no method '${prop}'.`,
-                loc
-              );
-            }
-            if (!method.proto.hasParens) {
-              this.pushCallFrame(method, [receiver], loc);
-              syncFrame();
-            } else {
-              this.stack.push({ kind: "BoundMethod", receiver, method });
-            }
-            break;
-          }
-
-          case OpCode.CONSTRUCT: {
-            const initName = readStringConst();
-            const argc = readU8();
-            const args = this.popMany(argc, loc);
-            const callee = this.pop(loc);
-            if (callee.kind !== "Class") {
-              throw new RuntimeError(`Cannot construct non-class value '${callee.kind}'.`, loc);
-            }
-            this.instantiateClass(callee.klass, initName, args, loc, syncFrame);
-            break;
-          }
-
           case OpCode.CAST_NUM: {
             const tag = readU8() as NumericTag;
             this.stack.push(castNumeric(this.pop(loc), tag, loc));
@@ -299,25 +264,6 @@ export class VM {
           case OpCode.THROW: {
             const errVal = this.pop(loc);
             this.throwValue(errVal, loc, stopHandlerDepth, syncFrame);
-            break;
-          }
-
-          case OpCode.IS_INSTANCE: {
-            const clsVal = this.pop(loc);
-            const val = this.pop(loc);
-            if (clsVal.kind !== "Class") {
-              throw new RuntimeError("Corrupt bytecode: IS_INSTANCE expects Class.", loc, "Fatal");
-            }
-            let match = false;
-            if (val.kind === "Instance") {
-              for (let curr: QClass | undefined = val.klass; curr; curr = curr.parent) {
-                if (curr === clsVal.klass) {
-                  match = true;
-                  break;
-                }
-              }
-            }
-            this.stack.push(V.bool(match));
             break;
           }
 
@@ -497,56 +443,123 @@ export class VM {
             break;
           }
 
-          case OpCode.CLASS: {
+          case OpCode.CLONE:
+            this.stack.push(cloneValue(this.pop(loc)));
+            break;
+
+          case OpCode.TRAIT: {
+            const name = readStringConst();
+            this.stack.push({ kind: "Trait", name });
+            break;
+          }
+
+          case OpCode.STRUCT: {
             const name = readStringConst();
             this.stack.push({
-              kind: "Class",
-              klass: { name, methods: new Map() },
+              kind: "Struct",
+              struct: {
+                name,
+                traits: new Set(),
+                methods: new Map(),
+                staticFields: new Map(),
+                staticMethods: new Map(),
+              },
             });
             break;
           }
 
-          case OpCode.INHERIT: {
-            const sub = this.pop(loc);
-            const sup = this.pop(loc);
-            if (sub.kind !== "Class" || sup.kind !== "Class") {
-              throw new RuntimeError("Corrupt bytecode: INHERIT expects two Class values.", loc, "Fatal");
+          case OpCode.ATTACH_TRAIT: {
+            const traitName = readStringConst();
+            const stVal = this.peek(0, loc);
+            if (stVal.kind !== "Struct") {
+              throw new RuntimeError("Corrupt bytecode: ATTACH_TRAIT expects Struct on stack.", loc, "Fatal");
             }
-            sub.klass.parent = sup.klass;
+            stVal.struct.traits.add(traitName);
             break;
           }
 
           case OpCode.FIELD_INIT: {
             const fnConst = chunk.constants[readU16()];
-            const clsVal = this.peek(0, loc);
-            if (!fnConst || fnConst.kind !== "Function" || clsVal.kind !== "Class") {
+            const stVal = this.peek(0, loc);
+            if (!fnConst || fnConst.kind !== "Function" || stVal.kind !== "Struct") {
               throw new RuntimeError("Corrupt bytecode: invalid FIELD_INIT.", loc, "Fatal");
             }
-            clsVal.klass.fieldInit = fnConst.proto;
+            stVal.struct.fieldInit = fnConst.proto;
             break;
           }
 
           case OpCode.METHOD: {
             const methodName = readStringConst();
             const methodVal = this.pop(loc);
-            const clsVal = this.peek(0, loc);
-            if (clsVal.kind !== "Class") {
-              throw new RuntimeError("Corrupt bytecode: METHOD expects Class on stack.", loc, "Fatal");
+            const stVal = this.peek(0, loc);
+            if (stVal.kind !== "Struct") {
+              throw new RuntimeError("Corrupt bytecode: METHOD expects Struct on stack.", loc, "Fatal");
             }
-            clsVal.klass.methods.set(methodName, methodVal);
+            stVal.struct.methods.set(methodName, methodVal);
+            break;
+          }
+
+          case OpCode.STATIC_METHOD: {
+            const methodName = readStringConst();
+            const methodVal = this.pop(loc);
+            const stVal = this.peek(0, loc);
+            if (stVal.kind !== "Struct") {
+              throw new RuntimeError("Corrupt bytecode: STATIC_METHOD expects Struct on stack.", loc, "Fatal");
+            }
+            stVal.struct.staticMethods.set(methodName, methodVal);
+            break;
+          }
+
+          case OpCode.CONSTRUCT: {
+            const initName = readStringConst();
+            const argc = readU8();
+            const args = this.popMany(argc, loc);
+            const callee = this.pop(loc);
+            if (callee.kind !== "Struct") {
+              throw new RuntimeError(`Cannot construct non-struct value '${callee.kind}'.`, loc);
+            }
+            this.instantiateStruct(callee.struct, initName, args, loc, syncFrame);
+            break;
+          }
+
+          case OpCode.IS_INSTANCE: {
+            const target = this.pop(loc);
+            const val = this.pop(loc);
+            let match = false;
+            if (val.kind === "Instance") {
+              if (target.kind === "Struct") match = val.struct === target.struct;
+              else if (target.kind === "Trait") match = val.struct.traits.has(target.name);
+            }
+            this.stack.push(V.bool(match));
             break;
           }
 
           case OpCode.GET_PROP: {
             const prop = readStringConst();
             const obj = this.pop(loc);
+            if (obj.kind === "Struct") {
+              if (obj.struct.staticFields.has(prop)) {
+                this.stack.push(obj.struct.staticFields.get(prop)!);
+                break;
+              }
+              const sMethod = obj.struct.staticMethods.get(prop);
+              if (sMethod && sMethod.kind === "Function") {
+                if (!sMethod.proto.hasParens) {
+                  this.pushCallFrame(sMethod, [], loc);
+                  syncFrame();
+                } else {
+                  this.stack.push(sMethod);
+                }
+                break;
+              }
+            }
             if (obj.kind === "Instance") {
               if (obj.fields.has(prop)) {
                 this.stack.push(obj.fields.get(prop)!);
                 break;
               }
-              const method = this.lookupClassMethod(obj.klass, prop);
-              if (method) {
+              const method = obj.struct.methods.get(prop);
+              if (method && method.kind === "Function") {
                 if (!method.proto.hasParens) {
                   this.pushCallFrame(method, [obj], loc);
                   syncFrame();
@@ -564,6 +577,11 @@ export class VM {
             const prop = readStringConst();
             const val = cloneValue(this.pop(loc));
             const obj = this.pop(loc);
+            if (obj.kind === "Struct") {
+              obj.struct.staticFields.set(prop, val);
+              this.stack.push(cloneValue(val));
+              break;
+            }
             if (obj.kind !== "Instance") {
               throw new RuntimeError(`Cannot set property '${prop}' on '${obj.kind}'.`, loc);
             }
@@ -601,8 +619,8 @@ export class VM {
               }
               this.pushCallFrame(callee.method, [callee.receiver, ...args.map(cloneValue)], loc);
               syncFrame();
-            } else if (callee.kind === "Class") {
-              this.instantiateClass(callee.klass, "init$()", args, loc, syncFrame);
+            } else if (callee.kind === "Struct") {
+              this.instantiateStruct(callee.struct, "init$()", args, loc, syncFrame);
             } else {
               throw new RuntimeError(`Cannot call value of type '${callee.kind}'.`, loc);
             }
@@ -715,69 +733,6 @@ export class VM {
       discardReturn: opts?.discardReturn,
       ip: 0,
     });
-  }
-
-  private lookupClassMethod(klass: QClass, name: string): ClosureValue | undefined {
-    for (let curr: QClass | undefined = klass; curr; curr = curr.parent) {
-      const method = curr.methods.get(name);
-      if (method && method.kind === "Function") return method;
-    }
-    return undefined;
-  }
-
-  private instantiateClass(
-    klass: QClass,
-    initName: string,
-    args: readonly QValue[],
-    loc: SourceLoc,
-    syncFrame: () => void
-  ): void {
-    const instance: QValue = { kind: "Instance", klass, fields: new Map() };
-
-    const fieldInits: FunctionProto[] = [];
-    for (let curr: QClass | undefined = klass; curr; curr = curr.parent) {
-      if (curr.fieldInit) fieldInits.push(curr.fieldInit);
-    }
-    fieldInits.reverse();
-
-    const initMethod = initName ? this.lookupClassMethod(klass, initName) : undefined;
-    const totalFrames = fieldInits.length + (initMethod ? 1 : 0);
-
-    if (totalFrames === 0) {
-      this.stack.push(instance);
-      return;
-    }
-
-    if (this.frames.length + totalFrames > this.maxCallDepth) {
-      throw new RuntimeError(
-        `Stack overflow: maximum call depth (${this.maxCallDepth}) exceeded.`,
-        loc, "Fatal"
-      );
-    }
-
-    const callerStackBase = this.stack.length;
-
-    if (initMethod) {
-      this.pushCallFrame(initMethod, [instance, ...args.map(cloneValue)], loc, {
-        stackBase: callerStackBase,
-        returnOverride: instance,
-      });
-    }
-
-    for (let i = fieldInits.length - 1; i >= 0; i--) {
-      const isLastToRun = !initMethod && i === fieldInits.length - 1;
-      const initClosure: ClosureValue = {
-        kind: "Function",
-        proto: fieldInits[i],
-        upvalues: [],
-      };
-      this.pushCallFrame(initClosure, [instance], loc, {
-        stackBase: callerStackBase,
-        ...(isLastToRun ? { returnOverride: instance } : { discardReturn: true }),
-      });
-    }
-
-    syncFrame();
   }
 
   private buildRange(
@@ -946,14 +901,63 @@ export class VM {
     throw new RuntimeError(`Cannot slice '${obj.kind}'.`, loc);
   }
 
+  private instantiateStruct(
+    struct: QStruct,
+    initName: string,
+    args: readonly QValue[],
+    loc: SourceLoc,
+    syncFrame: () => void
+  ): void {
+    const instance: QValue = { kind: "Instance", struct, fields: new Map() };
+    const initRaw = initName ? struct.methods.get(initName) : undefined;
+    const initMethod = initRaw && initRaw.kind === "Function" ? initRaw : undefined;
+    const hasFieldInit = struct.fieldInit !== undefined;
+
+    if (!hasFieldInit && !initMethod) {
+      this.stack.push(instance);
+      return;
+    }
+
+    const totalFrames = (hasFieldInit ? 1 : 0) + (initMethod ? 1 : 0);
+    if (this.frames.length + totalFrames > this.maxCallDepth) {
+      throw new RuntimeError(
+        `Stack overflow: maximum call depth (${this.maxCallDepth}) exceeded.`,
+        loc, "Fatal"
+      );
+    }
+
+    const callerStackBase = this.stack.length;
+
+    if (initMethod) {
+      this.pushCallFrame(initMethod, [instance, ...args.map(cloneValue)], loc, {
+        stackBase: callerStackBase,
+        returnOverride: instance,
+      });
+    }
+
+    if (struct.fieldInit) {
+      const initClosure: ClosureValue = {
+        kind: "Function",
+        proto: struct.fieldInit,
+        upvalues: [],
+      };
+      this.pushCallFrame(initClosure, [instance], loc, {
+        stackBase: callerStackBase,
+        ...(!initMethod ? { returnOverride: instance } : { discardReturn: true }),
+      });
+    }
+
+    syncFrame();
+  }
+
   private makeBuiltinErrorInstance(kind: Exclude<BuiltinErrorKind, "Fatal">, message: string): QValue {
-    const clsVal = this.globals.get(kind) ?? this.globals.get("Error");
-    if (!clsVal || clsVal.kind !== "Class") {
+    const stVal = this.globals.get(kind) ?? this.globals.get("ValueError");
+    if (!stVal || stVal.kind !== "Struct") {
       throw new RuntimeError(message, NO_LOC, "Fatal");
     }
     return {
       kind: "Instance",
-      klass: clsVal.klass,
+      struct: stVal.struct,
       fields: new Map<string, QValue>([["message", V.str(message)]]),
     };
   }

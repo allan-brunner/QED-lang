@@ -169,7 +169,7 @@ describe("TypeChecker - Base", () => {
       let circleArea: Double = pi * 2 ** 2;
 
       // Forward class inheritance & self-referential fields
-      class Vec2 inherits Shape {
+      struct Vec2 : Shape {
         let x: Float = 0.0;
         let y: Float = 0.0;
         const dim: Int = 2;
@@ -179,14 +179,15 @@ describe("TypeChecker - Base", () => {
           this.y = y;
         }
 
+        func getId(): Int => 0;
+
         func norm: Double {
           return (this.x ** 2 + this.y ** 2).sqrt;
         }
       }
 
-      class Shape {
-        let id: Int = 0;
-        func getId(): Int { return this.id; }
+      trait Shape {
+        func getId(): Int;
       }
 
       let v = Vec2(3.0, 4.0);
@@ -198,12 +199,12 @@ describe("TypeChecker - Base", () => {
     ).toEqual([]);
 
     // Rejections
-    expect(check("class A inherits B {} class B inherits A {}").diagnostics[0].message).toMatch(/Circular inheritance/);
-    expect(check("class A inherits Missing {}").diagnostics[0].message).toMatch(/not defined/);
-    expect(check("let x = this;").diagnostics[0].message).toMatch(/inside a class method/);
+    expect(check("trait A : B {} trait B : A {}").diagnostics[0].message).toMatch(/Circular trait inheritance/);
+    expect(check("struct A : Missing {}").diagnostics[0].message).toMatch(/not a trait/);
+    expect(check("let x = this;").diagnostics[0].message).toMatch(/inside an instance struct method/);
     expect(check("func bad(x: Int): Int { if x > 0 { return 1; } }").diagnostics[0].message).toMatch(/body evaluates to 'Void'/);
     expect(check("func f(x: Int): Int => x; let a = f(1, 2);").diagnostics[0].message).toMatch(/No overload of 'f'/);
-    expect(check("class C { const k: Int = 1; } let c = C(); c.k = 2;").diagnostics[0].message).toMatch(/constant field/);
+    expect(check("struct C { const k: Int = 1; } let c = C(); c.k = 2;").diagnostics[0].message).toMatch(/constant field/);
     expect(check("let x = f(1); func f(a: Int) => a;").diagnostics[0].message).toMatch(/explicit return type/);
   });
 
@@ -266,8 +267,9 @@ describe("TypeChecker - Base", () => {
     expect(checkWithModules(
       `
         import "shapes";
-        class Circle inherits Shape {
+        struct Circle : Shape {
           let r: Double = 1.0;
+          func getId(): Int => 1;
         }
         let c = Circle();
         let id: Int = c.getId();
@@ -275,9 +277,8 @@ describe("TypeChecker - Base", () => {
       `,
       {
         shapes: `
-          class Shape {
-            let id: Int = 1;
-            func getId(): Int { return this.id; }
+          trait Shape {
+            func getId(): Int;
           }
           func scale(x: Double): Double => x * 2.0;
         `,
@@ -387,22 +388,23 @@ describe("TypeChecker - Exhaustive Edge Cases", () => {
     expect(check("let a = 1; let a = 2;").diagnostics[0].message).toMatch(/already declared/);
     expect(check("func f(a: Int, a: Int): Int => a;").diagnostics[0].message).toMatch(/Duplicate parameter/);
     expect(check("for x in [1, 2] { } let y = x;").diagnostics[0].message).toMatch(/Undefined identifier/);
-    expect(check("func f() { class Local {} }").diagnostics[0].message).toMatch(/only allowed at the top level/);
+    expect(check("func f() { struct Local {} }").diagnostics[0].message).toMatch(/only allowed at the top level/);
   });
 
   it("checks multi-level inheritance, untyped class fields, optional edge cases, and divergence", () => {
     expect(check(`
-        class A { let base = 10; }
-        class B inherits A { let mid = "ok"; }
-        class C inherits B {
-          func read(): Int {
-            this.base = 20;
-            return this.base + this.mid.length;
-          }
+        trait A { func val(): Int; }
+        trait B : A { func tag(): String; }
+        struct C : B {
+          let base = 10;
+          func val(): Int => this.base; func tag(): String => "ok";
+        }
+        struct D : A {
+          func val(): Int => 20;
         }
         let c = C();
         let asA: A = c;
-        let listOfA: List<A> = [c, B(), A()];
+        let listOfA: List<A> = [c, D()];
 
         // Optional contextual literals & branching
         let ov: Vector<Int>? = <>;
@@ -428,7 +430,7 @@ describe("TypeChecker - Exhaustive Edge Cases", () => {
     ).toEqual([]);
 
     expect(check("let x: Ghost = 1;").diagnostics[0].message).toMatch(/Unknown type 'Ghost'/);
-    expect(check("class A { let x = None; }").diagnostics[0].message).toMatch(/Cannot infer type of field/);
+    expect(check("struct A { let x = None; }").diagnostics[0].message).toMatch(/Cannot infer type of field/);
   });
 
   it("populates exprTypes side-table with contextual resolved types", () => {
@@ -439,7 +441,7 @@ describe("TypeChecker - Exhaustive Edge Cases", () => {
     const decl = program.stmts[0];
     expect(decl.kind).toBe("VarDecl");
     if (decl.kind === "VarDecl") {
-      expect(checker.exprTypes.get(decl.initializer)).toEqual({
+      expect(checker.exprTypes.get(decl.initializer!)).toEqual({
         kind: "Map",
         key: { kind: "Primitive", name: "String" },
         value: { kind: "Primitive", name: "Int" },
@@ -448,127 +450,130 @@ describe("TypeChecker - Exhaustive Edge Cases", () => {
   });
 });
 
-describe("TypeChecker - Class Member Visibility (public, protected, private)", () => {
-  it("enforces public, protected, and private access across same-class, subclass, sibling, and external scopes", () => {
+describe("TypeChecker - Structs, Traits, Visibility, Definite Init, mutating, static & with", () => {
+  it("enforces definite initialization of uninitialized non-optional fields and const assignment in init", () => {
     expect(
       check(`
-        class Base {
-          private let secret: Int = 10;
-          protected let shared: Int = 20;
-          public let open: Int = 30;
-          let defaultOpen: Int = 40;
+        struct Point {
+          public const x: Double;
+          public const y: Double;
+          public let label: String?; // optional defaults to None
 
-          private let derivedSecret: Int = this.secret + 1;
-
-          private func secretHelper(): Int => this.secret;
-          protected func sharedHelper(): Int => this.shared;
-
-          // Class-private: another instance of the same class is accessible
-          func addSecret(other: Base): Int {
-            other.secret = other.secret + 1;
-            other.secret += 1;
-            other.secret++;
-            let fn = () => this.secretHelper() + other.secret;
-            return fn();
+          func init(x: Double, y: Double) {
+            this.x = x;
+            if y < 0 {
+              this.y = 0.0;
+            } else {
+              this.y = y;
+            }
           }
         }
-
-        class Sub inherits Base {
-          let fromParent: Int = this.shared + 1;
-
-          // Widening protected -> public on override is allowed
-          public func sharedHelper(): Int => super.sharedHelper() + this.shared;
-
-          func readPeer(peer: Sub): Int {
-            peer.shared += 1;
-            return this.shared + peer.shared;
-          }
-        }
-
-        let b = Base();
-        let s = Sub();
-        let ok1: Int = b.open + b.defaultOpen + b.addSecret(b);
-        let ok2: Int = s.sharedHelper() + s.readPeer(s);
+        let p = Point(1.0, 2.0);
       `).diagnostics
     ).toEqual([]);
 
-    // External access to private and protected members (reads, calls, writes, +=, ++)
-    expect(check("class A { private let x = 1; } let a = A(); let v = a.x;").diagnostics[0].message)
-      .toMatch(/Cannot access private field 'x' of class 'A'/);
-    expect(check("class A { private let x = 1; } let a = A(); a.x = 2;").diagnostics[0].message)
-      .toMatch(/Cannot access private field 'x' of class 'A'/);
-    expect(check("class A { private let x = 1; } let a = A(); a.x += 1;").diagnostics[0].message)
-      .toMatch(/Cannot access private field 'x' of class 'A'/);
-    expect(check("class A { private func f(): Int => 1; } let a = A(); let v = a.f();").diagnostics[0].message)
-      .toMatch(/Cannot access private method 'f' of class 'A'/);
+    // Missing init when non-optional uninitialized field exists
+    expect(check("struct A { const x: Int; }").diagnostics[0].message)
+      .toMatch(/declares no 'init'/);
 
-    expect(check("class A { protected let x = 1; } let a = A(); let v = a.x;").diagnostics[0].message)
-      .toMatch(/Cannot access protected field 'x'/);
-    expect(check("class A { protected let x = 1; } let a = A(); a.x = 2;").diagnostics[0].message)
-      .toMatch(/Cannot access protected field 'x'/);
-    expect(check("class A { protected let x = 1; } let a = A(); a.x++;").diagnostics[0].message)
-      .toMatch(/Cannot access protected field 'x'/);
-    expect(check("class A { protected func f(): Int => 1; } let a = A(); let v = a.f();").diagnostics[0].message)
-      .toMatch(/Cannot access protected method 'f'/);
-
-    // Subclass cannot access parent's private fields, methods, super methods, or in field init
+    // Uninitialized field missing on one branch or before early return
     expect(check(`
-      class P { private let x = 1; }
-      class C inherits P { func get(): Int => this.x; }
-    `).diagnostics[0].message).toMatch(/Cannot access private field 'x' of class 'P'/);
-
-    expect(check(`
-      class P { private let x = 1; }
-      class C inherits P { let y: Int = this.x; }
-    `).diagnostics[0].message).toMatch(/Cannot access private field 'x' of class 'P'/);
-
-    expect(check(`
-      class P { private func f(): Int => 1; }
-      class C inherits P { func g(): Int => super.f(); }
-    `).diagnostics[0].message).toMatch(/Cannot access private method 'f' of class 'P'/);
-
-    // Protected receiver soundness: Sub cannot access protected member through an arbitrary Base or sibling
-    expect(check(`
-      class P { protected let x = 1; }
-      class C1 inherits P { func bad(p: P): Int => p.x; }
-    `).diagnostics[0].message).toMatch(/only accessible through an instance of 'C1'/);
-
-    expect(check(`
-      class P { protected let x = 1; }
-      class C1 inherits P { func bad(c2: C2): Int => c2.x; }
-      class C2 inherits P {}
-    `).diagnostics[0].message).toMatch(/only accessible through an instance of 'C1'/);
-
-    // Override visibility narrowing rejected
-    expect(check(`
-      class P { public func f(): Int => 1; }
-      class C inherits P { protected func f(): Int => 2; }
-    `).diagnostics[0].message).toMatch(/cannot narrow visibility/);
-
-    expect(check(`
-      class P { protected func f(): Int => 1; }
-      class C inherits P { private func f(): Int => 2; }
-    `).diagnostics[0].message).toMatch(/cannot narrow visibility/);
-
-    // Constructor visibility (private & protected init)
-    expect(check(`
-      class Singleton {
-        private func init() {}
-        func make(): Singleton => Singleton();
+      struct A {
+        const x: Int;
+        func init(flag: Boolean) {
+          if flag { this.x = 1; }
+        }
       }
-      let bad = Singleton();
-    `).diagnostics[0].message).toMatch(/Cannot access private constructor 'init'/);
+    `).diagnostics[0].message).toMatch(/must initialize non-optional field/);
 
     expect(check(`
-      class Base { protected func init() {} }
-      class Sub inherits Base { func init() { super.init(); } }
-      let ok = Sub();
-    `).diagnostics).toEqual([]);
+      struct A {
+        const x: Int;
+        func init(flag: Boolean) {
+          if flag { return; }
+          this.x = 1;
+        }
+      }
+    `).diagnostics[0].message).toMatch(/must initialize non-optional field/);
+
+    // Reading before init & reassigning const in init
+    expect(check(`
+      struct A {
+        const x: Int;
+        func init() { let a = this.x; this.x = 1; }
+      }
+    `).diagnostics[0].message).toMatch(/cannot be read before it is initialized/);
 
     expect(check(`
-      class Base { protected func init() {} }
-      let bad = Base();
-    `).diagnostics[0].message).toMatch(/Cannot access protected constructor 'init'/);
+      struct A {
+        const x: Int;
+        func init() { this.x = 1; this.x = 2; }
+      }
+    `).diagnostics[0].message).toMatch(/Cannot reassign constant field/);
+  });
+
+  it("enforces visibility (public, private, private(set)), mutating func, static, with {}, and trait conformance", () => {
+    expect(
+      check(`
+        trait Describable { func label: String; }
+        trait Measurable : Describable {
+          func area: Double;
+          mutating func scale(k: Double): Void;
+        }
+
+        struct Rect : Measurable {
+          public const label: String;
+          public private(set) let w: Double;
+          private let h: Double;
+          public static const unit: Rect = Rect("unit", 1.0, 1.0);
+
+          private func init(label: String, w: Double, h: Double) {
+            this.label = label;
+            this.w = w;
+            this.h = h;
+          }
+
+          public static func make(w: Double, h: Double): Rect => Rect("rect", w, h);
+          func area: Double => this.w * this.h;
+          mutating func scale(k: Double): Void { this.w *= k; this.h *= k; }
+          func resized(w: Double): Rect => this with { w: w };
+        }
+
+        let r = Rect.make(3.0, 4.0);
+        let u = Rect.unit;
+        let wRead: Double = r.w;
+        r.scale(2.0);
+        const r2 = r with { label: "renamed" };
+        let m: Measurable = r;
+        let lbl: String = m.label;
+      `).diagnostics
+    ).toEqual([]);
+
+    // private & private(set) enforcement (including `with`)
+    expect(check("struct A { private let x = 1; } let a = A(); let v = a.x;").diagnostics[0].message)
+      .toMatch(/Cannot access private field/);
+    expect(check("struct A { public private(set) let x = 1; } let a = A(); a.x = 2;").diagnostics[0].message)
+      .toMatch(/Cannot modify private field/);
+    expect(check("struct A { public private(set) let x = 1; } let a = A(); let b = a with { x: 2 };").diagnostics[0].message)
+      .toMatch(/Cannot access private field|Cannot modify private field/);
+
+    // mutating func rules
+    expect(check("struct A { let x = 1; func bad(): Void { this.x = 2; } }").diagnostics[0].message)
+      .toMatch(/non-mutating method/);
+    expect(check("struct A { let x = 1; mutating func bump(): Void { this.x++; } } const a = A(); a.bump();").diagnostics[0].message)
+      .toMatch(/immutable constant/);
+    expect(check("struct A { let x = 1; mutating func bump(): Void { this.x++; } } let a = A(); let f = a.bump;").diagnostics[0].message)
+      .toMatch(/Cannot capture mutating method/);
+
+    // static & trait rules
+    expect(check("struct A { let x = 1; static func bad(): Int => this.x; }").diagnostics[0].message)
+      .toMatch(/instance struct method/);
+    expect(check("trait T { func f(): Int; } let t = T();").diagnostics[0].message)
+      .toMatch(/Cannot instantiate trait/);
+    expect(check("trait T { func f(): Int; } struct S : T {}").diagnostics[0].message)
+      .toMatch(/does not implement required trait method/);
+    expect(check("trait T { func f(): Int; } struct S : T { mutating func f(): Int => 1; }").diagnostics[0].message)
+      .toMatch(/Mutating method/);
   });
 });
 

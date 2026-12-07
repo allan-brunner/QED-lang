@@ -12,7 +12,8 @@ function runQED(code: string) {
     analysis.exprTypes,
     analysis.modules,
     analysis.resolvedNames,
-    analysis.coercions
+    analysis.coercions,
+    analysis.structTraits,
   );
   const vm = new VM({ maxSteps: 50_000 });
   vm.run(proto);
@@ -24,20 +25,23 @@ describe("Typed throws & try / catch / finally", () => {
     const vm = runQED(`
       import "linalg";
 
-      class SingularError inherits MathError {
+      trait SolverError : Error {}
+
+      struct SingularError : SolverError {
+        public const message: String;
         func init(msg: String) {
-          super.init(msg);
+          this.message = msg;
         }
       }
 
-      func solveSquare(A: Matrix, b: Vector): Vector throws MathError {
+      func solveSquare(A: Matrix, b: Vector): Vector throws Error {
         if A.det ~= 0 {
           throw SingularError("singular");
         }
         return A.inv * b;
       }
 
-      func leastSquares(A: Matrix, b: Vector): Vector throws MathError =>
+      func leastSquares(A: Matrix, b: Vector): Vector throws Error =>
         solveSquare(A.T * A, A.T * b);
 
       let singular = <1.0, 2.0; 2.0, 4.0>;
@@ -124,28 +128,24 @@ describe("Typed throws & try / catch / finally", () => {
       func caller(): Int => risky();
     `).ok).toBe(false);
 
-    // Multiple error subclasses suggest nearest common parent
+    // Multiple error implementations suggest nearest common parent
     const lcaCheck = analyze(`
-      class DivErr inherits MathError {}
-      class SingErr inherits MathError {}
+      trait CalcErr : Error {}
+      struct DivErr : CalcErr { public const message: String = ""; }
+      struct SingErr : CalcErr { public const message: String = ""; }
       func f(b: Boolean): Int {
         if b { throw DivErr(); }
         throw SingErr();
       }
-    `);
+  `);
     expect(lcaCheck.ok).toBe(false);
-    expect(lcaCheck.diagnostics[0].message).toContain("throws MathError");
+    expect(lcaCheck.diagnostics[0].message).toContain("throws CalcErr");
 
-    // Shadowed catch arm rejected
+    // Trait implementation cannot widen throws
     expect(analyze(`
-      let x = try { 1 } catch { _: Error => 2, _: MathError => 3 };
-    `).ok).toBe(false);
-
-    // Override cannot widen throws
-    expect(analyze(`
-      class A { func f(): Int => 1; }
-      class B inherits A { func f(): Int throws MathError => 1; }
-    `).ok).toBe(false);
+      trait A { func f(): Int; }
+      struct B : A { func f(): Int throws MathError => 1; }
+  `).ok).toBe(false);
 
     // Return inside finally rejected
     expect(analyze(`

@@ -1,5 +1,5 @@
 import { Token, TokenType } from "./token.js";
-import { Expr, FuncParam, CatchArm, Stmt, TypeNode, AssignTarget, Visibility } from "./ast.js";
+import { Expr, FuncParam, CatchArm, Stmt, TypeNode, AssignTarget, Visibility, TraitMethodSig } from "./ast.js";
 import { Diagnostic, ParseError } from "./diagnostics.js";
 
 enum Precedence {
@@ -84,6 +84,13 @@ export class Parser {
     throw new ParseError(message, tok);
   }
 
+  private consumeContextual(keyword: string, message: string): Token {
+    if (this.check(TokenType.IDENT) && this.peek().lexeme === keyword) {
+      return this.advance();
+    }
+    throw new ParseError(message, this.peek());
+  }
+
   private isAdjacent(first: Token, second: Token): boolean {
     return (
       first.line === second.line &&
@@ -159,10 +166,10 @@ export class Parser {
   }
 
   private parseStatement(): Stmt {
-    if (this.match(TokenType.PUBLIC, TokenType.PROTECTED, TokenType.PRIVATE)) {
+    if (this.match(TokenType.PUBLIC, TokenType.PRIVATE, TokenType.STATIC, TokenType.MUTATING)) {
       const tok = this.previous();
       throw new ParseError(
-        `Visibility modifier '${tok.lexeme}' can only be used on class members.`,
+        `Modifier '${tok.lexeme}' can only be used on struct or trait members.`,
         tok
       );
     }
@@ -175,8 +182,11 @@ export class Parser {
     if (this.match(TokenType.IMPORT)) {
       return this.parseImportDecl();
     }
-    if (this.match(TokenType.CLASS)) {
-      return this.parseClassDecl();
+    if (this.match(TokenType.STRUCT)) {
+      return this.parseStructDecl();
+    }
+    if (this.match(TokenType.TRAIT)) {
+      return this.parseTraitDecl();
     }
     if (this.match(TokenType.FUNC)) {
       return this.parseFuncDecl();
@@ -235,63 +245,170 @@ export class Parser {
     return { kind: "ReturnStmt", returned, token };
   }
 
-  private parseClassDecl(): Stmt {
+  private parseStructDecl(): Stmt {
     const docComment = this.previous().docComment;
-    const identifier = this.consume(TokenType.IDENT, "Expected identifier after 'class'.");
-    let inherits: Token | undefined;
-    if (this.match(TokenType.INHERITS)) {
-      inherits = this.consume(TokenType.IDENT, "Expected identifier after 'inherits'.");
+    const identifier = this.consume(TokenType.IDENT, "Expected identifier after 'struct'.");
+    const traits: Token[] = [];
+    if (this.match(TokenType.COLON)) {
+      traits.push(this.consume(TokenType.IDENT, "Expected trait name after ':'."));
+      while (this.match(TokenType.COMMA)) {
+        traits.push(this.consume(TokenType.IDENT, "Expected trait name after ','."));
+      }
     }
-    this.consume(TokenType.LEFT_BRACE, "Expected '{' after class declaration.");
+    this.consume(TokenType.LEFT_BRACE, "Expected '{' after struct declaration.");
     if (this.match(TokenType.RIGHT_BRACE)) {
-      return { kind: "ClassDecl", identifier, inherits, members: [], docComment };
+      return { kind: "StructDecl", identifier, traits, members: [], docComment };
     }
     const members: Stmt[] = [];
     while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
       members.push(this.parseMemberDecl());
     }
-    this.consume(TokenType.RIGHT_BRACE, "Expected '}' after class body.");
-    return { kind: "ClassDecl", identifier, inherits, members, docComment };
+    this.consume(TokenType.RIGHT_BRACE, "Expected '}' after struct body.");
+    return { kind: "StructDecl", identifier, traits, members, docComment };
+  }
+
+  private parseTraitDecl(): Stmt {
+    const docComment = this.previous().docComment;
+    const identifier = this.consume(TokenType.IDENT, "Expected identifier after 'trait'.");
+    const parents: Token[] = [];
+    if (this.match(TokenType.COLON)) {
+      do {
+        parents.push(this.consume(TokenType.IDENT, "Expected parent trait name after ':'."));
+      } while (this.match(TokenType.COMMA));
+    }
+    this.consume(TokenType.LEFT_BRACE, "Expected '{' after trait header.");
+    const methods: TraitMethodSig[] = [];
+    while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
+      let leadingDoc: string | undefined;
+      let isMutating = false;
+      if (this.match(TokenType.MUTATING)) {
+        isMutating = true;
+        leadingDoc = this.previous().docComment;
+      }
+      const funcTok = this.consume(TokenType.FUNC, "Expected 'func' or 'mutating func' in trait body.");
+      const mDoc = leadingDoc ?? funcTok.docComment;
+      const mName = this.consume(TokenType.IDENT, "Expected method name in trait.");
+      let params: FuncParam[] = [];
+      const hasParens = this.match(TokenType.LEFT_PAREN);
+      if (hasParens && !this.match(TokenType.RIGHT_PAREN)) {
+        params = this.withLambdaAllowed(true, () =>
+          this.parseExprWhile((): FuncParam => {
+            const name = this.consume(TokenType.IDENT, "Expected parameter name.");
+            let typeAnnotation: TypeNode | undefined;
+            if (this.match(TokenType.COLON)) typeAnnotation = this.parseType();
+            return { name, typeAnnotation };
+          }, TokenType.COMMA)
+        );
+        this.consume(TokenType.RIGHT_PAREN, "Expected ')' after trait method parameters.");
+      }
+      let returnType: TypeNode | undefined;
+      if (this.match(TokenType.COLON)) returnType = this.parseType();
+      let throwsType: TypeNode | undefined;
+      if (this.match(TokenType.THROWS)) throwsType = this.parseType();
+      this.consume(TokenType.SEMICOLON, "Expected ';' after trait method signature.");
+      methods.push({ docComment: mDoc, identifier: mName, hasParens, isMutating, params, returnType, throwsType });
+    }
+    this.consume(TokenType.RIGHT_BRACE, "Expected '}' after trait body.");
+    return { kind: "TraitDecl", identifier, parents, methods, docComment };
   }
 
   private parseMemberDecl(): Stmt {
     let visibility: Visibility = "public";
+    let setVisibility: Visibility | undefined;
+    let isStatic = false;
+    let isMutating = false;
     let leadingDoc: string | undefined;
 
-    if (this.match(TokenType.PUBLIC, TokenType.PROTECTED, TokenType.PRIVATE)) {
-      const visTok = this.previous();
-      visibility = visTok.lexeme as Visibility;
-      leadingDoc = visTok.docComment;
+    const grabDoc = (tok: Token) => {
+      if (leadingDoc === undefined) leadingDoc = tok.docComment;
+    };
 
-      if (
-        this.check(TokenType.PUBLIC) ||
-        this.check(TokenType.PROTECTED) ||
-        this.check(TokenType.PRIVATE)
-      ) {
-        const dup = this.peek();
-        throw new ParseError(`Duplicate visibility modifier '${dup.lexeme}'.`, dup);
+    if (this.match(TokenType.PUBLIC)) {
+      grabDoc(this.previous());
+      visibility = "public";
+      if (this.check(TokenType.PRIVATE) && this.peekNext().type === TokenType.LEFT_PAREN) {
+        this.advance();
+        this.advance();
+        this.consumeContextual("set", "Expected 'set' inside 'private(...)'.");
+        this.consume(TokenType.RIGHT_PAREN, "Expected ')' after 'set'.");
+        setVisibility = "private";
+      }
+    } else if (this.match(TokenType.PRIVATE)) {
+      grabDoc(this.previous());
+      if (this.match(TokenType.LEFT_PAREN)) {
+        this.consumeContextual("set", "Expected 'set' inside 'private(...)'.");
+        this.consume(TokenType.RIGHT_PAREN, "Expected ')' after 'set'.");
+        visibility = "public";
+        setVisibility = "private";
+      } else {
+        visibility = "private";
+        setVisibility = "private";
       }
     }
 
+    if (this.check(TokenType.PUBLIC) || this.check(TokenType.PRIVATE)) {
+      const dup = this.peek();
+      throw new ParseError(`Duplicate visibility modifier '${dup.lexeme}'.`, dup);
+    }
+
+    if (this.match(TokenType.STATIC)) {
+      grabDoc(this.previous());
+      isStatic = true;
+    } else if (this.match(TokenType.MUTATING)) {
+      grabDoc(this.previous());
+      isMutating = true;
+    }
+
+    if (this.check(TokenType.STATIC) || this.check(TokenType.MUTATING)) {
+      const tok = this.peek();
+      throw new ParseError(`Conflicting or duplicate modifier '${tok.lexeme}'.`, tok);
+    }
+
     if (this.match(TokenType.LET)) {
-      return this.parseVarDecl(false, visibility, leadingDoc);
+      if (isMutating) {
+        throw new ParseError("'mutating' can only be used on methods, not fields.", this.previous());
+      }
+      return this.parseVarDecl(false, {
+        visibility,
+        setVisibility: setVisibility ?? visibility,
+        isStatic,
+        leadingDoc,
+        allowUninitialized: !isStatic,
+      });
     }
     if (this.match(TokenType.CONST)) {
-      return this.parseVarDecl(true, visibility, leadingDoc);
+      if (isMutating) {
+        throw new ParseError("'mutating' can only be used on methods, not fields.", this.previous());
+      }
+      if (setVisibility === "private" && visibility === "public") {
+        throw new ParseError("'private(set)' cannot be used on 'const' fields.", this.previous());
+      }
+      return this.parseVarDecl(true, {
+        visibility,
+        setVisibility: visibility,
+        isStatic,
+        leadingDoc,
+        allowUninitialized: !isStatic,
+      });
     }
     if (this.match(TokenType.FUNC)) {
-      return this.parseFuncDecl(visibility, leadingDoc);
+      if (setVisibility === "private" && visibility === "public") {
+        throw new ParseError("'private(set)' can only be used on 'let' fields.", this.previous());
+      }
+      return this.parseFuncDecl({ visibility, isStatic, isMutating, leadingDoc });
     }
 
     const tok = this.peek();
-    throw new ParseError(
-      `Expected 'let', 'const', or 'func' in class body.`,
-      tok
-    );
+    throw new ParseError("Expected 'let', 'const', or 'func' in struct body.", tok);
   }
 
-  private parseFuncDecl(visibility?: Visibility, leadingDoc?: string): Stmt {
-    const docComment = leadingDoc ?? this.previous().docComment;
+  private parseFuncDecl(opts?: {
+    visibility?: Visibility;
+    isStatic?: boolean;
+    isMutating?: boolean;
+    leadingDoc?: string;
+  }): Stmt {
+    const docComment = opts?.leadingDoc ?? this.previous().docComment;
     const identifier = this.consume(TokenType.IDENT, "Expected identifier after 'func'.");
     let params: FuncParam[] = [];
     const hasParens = this.match(TokenType.LEFT_PAREN);
@@ -336,12 +453,23 @@ export class Parser {
       returnType,
       throwsType,
       docComment,
-      ...(visibility ? { visibility } : {}),
+      ...(opts?.visibility ? { visibility: opts.visibility } : {}),
+      ...(opts?.isStatic ? { isStatic: opts.isStatic } : {}),
+      ...(opts?.isMutating ? { isMutating: opts.isMutating } : {}),
     };
   }
 
-  private parseVarDecl(isConst: boolean, visibility?: Visibility, leadingDoc?: string): Stmt {
-    const docComment = leadingDoc ?? this.previous().docComment;
+  private parseVarDecl(
+    isConst: boolean,
+    opts?: {
+      visibility?: Visibility;
+      setVisibility?: Visibility;
+      isStatic?: boolean;
+      leadingDoc?: string;
+      allowUninitialized?: boolean;
+    }
+  ): Stmt {
+    const docComment = opts?.leadingDoc ?? this.previous().docComment;
     const keyword = isConst ? "const" : "let";
     const name = this.consume(TokenType.IDENT, `Expected identifier after '${keyword}'.`);
 
@@ -350,9 +478,19 @@ export class Parser {
       typeAnnotation = this.parseType();
     }
 
-    this.consume(TokenType.EQUAL, `Expected '=' after variable name in '${keyword}' declaration.`);
-    const initializer = this.parseExpression();
-    this.consume(TokenType.SEMICOLON, "Expected ';' after variable declaration.");
+    let initializer: Expr | undefined;
+    if (opts?.allowUninitialized && this.match(TokenType.SEMICOLON)) {
+      if (!typeAnnotation) {
+        throw new ParseError(
+          `Uninitialized field '${name.lexeme}' requires an explicit type annotation.`,
+          name
+        );
+      }
+    } else {
+      this.consume(TokenType.EQUAL, `Expected '=' after variable name in '${keyword}' declaration.`);
+      initializer = this.parseExpression();
+      this.consume(TokenType.SEMICOLON, "Expected ';' after variable declaration.");
+    }
 
     return {
       kind: "VarDecl",
@@ -361,7 +499,9 @@ export class Parser {
       name,
       typeAnnotation,
       initializer,
-      ...(visibility ? { visibility } : {}),
+      ...(opts?.visibility ? { visibility: opts.visibility } : {}),
+      ...(opts?.setVisibility ? { setVisibility: opts.setVisibility } : {}),
+      ...(opts?.isStatic ? { isStatic: opts.isStatic } : {}),
     };
   }
 
@@ -435,7 +575,8 @@ export class Parser {
       this.check(TokenType.LET) ||
       this.check(TokenType.CONST) ||
       this.check(TokenType.FUNC) ||
-      this.check(TokenType.CLASS) ||
+      this.check(TokenType.STRUCT) ||
+      this.check(TokenType.TRAIT) ||
       this.check(TokenType.IMPORT) ||
       this.check(TokenType.RETURN) ||
       this.check(TokenType.BREAK) ||
@@ -913,6 +1054,22 @@ export class Parser {
             expr = { kind: "Index", object: expr, indexes, token };
           }
         }
+      } else if (this.match(TokenType.WITH)) {
+        const token = this.previous();
+        this.consume(TokenType.LEFT_BRACE, "Expected '{' after 'with'.");
+        const updates: { readonly name: Token; readonly value: Expr }[] = [];
+        while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
+          const name = this.consume(TokenType.IDENT, "Expected field name in 'with' update.");
+          this.consume(TokenType.COLON, "Expected ':' after field name in 'with' update.");
+          const value = this.withLambdaAllowed(true, () => this.parseExpression());
+          updates.push({ name, value });
+          if (!this.match(TokenType.COMMA)) break;
+        }
+        this.consume(TokenType.RIGHT_BRACE, "Expected '}' after 'with' updates.");
+        if (updates.length === 0) {
+          throw new ParseError("'with' expression must update at least one field.", token);
+        }
+        expr = { kind: "WithExpr", target: expr, updates, token };
       } else {
         break;
       }
@@ -1124,13 +1281,6 @@ export class Parser {
     if (this.match(TokenType.THIS)) {
       const token = this.previous();
       return { kind: "ThisExpr", token };
-    }
-
-    if (this.match(TokenType.SUPER)) {
-      const token = this.previous();
-      this.consume(TokenType.DOT, "Expected '.' after 'super'.");
-      const name = this.consume(TokenType.IDENT, "Expected superclass method name after 'super.'.");
-      return { kind: "SuperAccess", token, name };
     }
 
     if (this.match(TokenType.LEFT_PAREN)) {

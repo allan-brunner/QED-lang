@@ -200,6 +200,13 @@ export function cloneValue(v: QValue): QValue {
       return { kind: "Vector", data: [...v.data], elemKind: v.elemKind };
     case "Matrix":
       return { kind: "Matrix", rows: v.rows, cols: v.cols, data: [...v.data] };
+    case "Instance": {
+      const fields = new Map<string, QValue>();
+      for (const [k, val] of v.fields) fields.set(k, cloneValue(val));
+      return { kind: "Instance", struct: v.struct, fields };
+    }
+    case "BoundMethod":
+      return { kind: "BoundMethod", receiver: cloneValue(v.receiver), method: v.method };
     default:
       return v;
   }
@@ -254,31 +261,26 @@ export function valueToString(v: QValue, seen = new Set<QValue>()): string {
       return `Deque([${v.elements.map((x) => valueToString(x, seen)).join(", ")}])`;
     case "Heap":
       return `Heap([${heapToSortedList(v.elements).map((x) => valueToString(x, seen)).join(", ")}])`;
-    case "Class":
-      return `<class ${v.klass.name}>`;
     case "BoundMethod":
       return `<bound method>`;
+    case "Struct":
+      return `<struct ${v.struct.name}>`;
+    case "Trait":
+      return `<trait ${v.name}>`;
     case "Instance": {
-      let isError = false;
-      for (let curr: typeof v.klass | undefined = v.klass; curr; curr = curr.parent) {
-        if (curr.name === "Error") {
-          isError = true;
-          break;
-        }
-      }
-      if (isError) {
+      if (v.struct.traits.has("Error")) {
         const msg = v.fields.get("message");
         if (msg?.kind === "String") {
-          return msg.value ? `${v.klass.name}: ${msg.value}` : v.klass.name;
+          return msg.value ? `${v.struct.name}: ${msg.value}` : v.struct.name;
         }
       }
-      if (seen.has(v)) return `${v.klass.name} { ... }`;
+      if (seen.has(v)) return `${v.struct.name} { ... }`;
       seen.add(v);
       const fields = [...v.fields.entries()]
         .map(([k, val]) => `${k}: ${valueToString(val, seen)}`)
         .join(", ");
       seen.delete(v);
-      return fields.length > 0 ? `${v.klass.name} { ${fields} }` : `${v.klass.name} {}`;
+      return fields.length > 0 ? `${v.struct.name} { ${fields} }` : `${v.struct.name} {}`;
     }
     default:
       return `<${v.kind}>`;
@@ -307,6 +309,13 @@ export function valueKey(v: QValue): string {
       return `V:[${v.data.map(valueKey).join(",")}]`;
     case "List":
       return `L:[${v.elements.map(valueKey).join(",")}]`;
+    case "Instance": {
+      const entries = [...v.fields.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, val]) => `${k}=${valueKey(val)}`)
+        .join(",");
+      return `I:${v.struct.name}{${entries}}`;
+    }
     default:
       return `${v.kind}:${valueToString(v)}`;
   }
@@ -365,6 +374,15 @@ export function valuesEqual(a: QValue, b: QValue): boolean {
       for (const [k, entry] of a.entries) {
         const other = bm.entries.get(k);
         if (!other || !valuesEqual(entry.value, other.value)) return false;
+      }
+      return true;
+    }
+    case "Instance": {
+      const bi = b as typeof a;
+      if (a.struct !== bi.struct || a.fields.size !== bi.fields.size) return false;
+      for (const [k, val] of a.fields) {
+        const other = bi.fields.get(k);
+        if (!other || !valuesEqual(val, other)) return false;
       }
       return true;
     }

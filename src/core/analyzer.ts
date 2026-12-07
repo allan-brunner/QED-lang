@@ -18,6 +18,7 @@ export interface AnalysisResult {
   readonly exprTypes: ReadonlyMap<Expr, Type>;
   readonly resolvedNames: ReadonlyMap<Stmt | Expr, string>;
   readonly coercions: ReadonlyMap<Expr, NumericPrimitiveName>;
+  readonly structTraits: ReadonlyMap<string, ReadonlySet<string>>;
   readonly diagnostics: readonly Diagnostic[];
   readonly modules: ReadonlyMap<string, readonly Stmt[]>;
 }
@@ -31,7 +32,7 @@ export function analyze(source: string, options: AnalyzeOptions = {}): AnalysisR
   } catch (err) {
     if (err instanceof QEDError) {
       diagnostics.push(err.toDiagnostic(options.file));
-      return { ok: false, tokens, ast: [], exprTypes: new Map(), resolvedNames: new Map(), diagnostics, modules: new Map(), coercions: new Map() };
+      return { ok: false, tokens, ast: [], exprTypes: new Map(), resolvedNames: new Map(), diagnostics, modules: new Map(), coercions: new Map(), structTraits: new Map() };
     }
     throw err;
   }
@@ -55,6 +56,7 @@ export function analyze(source: string, options: AnalyzeOptions = {}): AnalysisR
     resolvedNames: checker.resolvedNames,
     diagnostics,
     modules: checker.loadedModules,
-    coercions: checker.coercions
+    coercions: checker.coercions,
+    structTraits: checker.getStructTraits()
   };
 }

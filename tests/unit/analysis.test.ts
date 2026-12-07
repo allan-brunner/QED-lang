@@ -12,7 +12,8 @@ function runQED(code: string) {
     analysis.exprTypes,
     analysis.modules,
     analysis.resolvedNames,
-    analysis.coercions
+    analysis.coercions,
+    analysis.structTraits,
   );
   const vm = new VM({ maxSteps: 500_000 });
   vm.run(proto);

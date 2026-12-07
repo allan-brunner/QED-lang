@@ -97,38 +97,20 @@ describe("Lexer - Keywords, Built-in Types & Identifiers", () => {
   });
 
   it("recognizes all declaration, control-flow, and range keywords", () => {
-    const code = "import class inherits func let const return break continue if else while for match true false None this to until by";
+    const code = "import struct trait mutating static with func let const return break continue if else while for match true false None this to until by";
     expect(typesOf(code)).toEqual([
-      TokenType.IMPORT,
-      TokenType.CLASS,
-      TokenType.INHERITS,
-      TokenType.FUNC,
-      TokenType.LET,
-      TokenType.CONST,
-      TokenType.RETURN,
-      TokenType.BREAK,
-      TokenType.CONTINUE,
-      TokenType.IF,
-      TokenType.ELSE,
-      TokenType.WHILE,
-      TokenType.FOR,
-      TokenType.MATCH,
-      TokenType.TRUE,
-      TokenType.FALSE,
-      TokenType.NONE,
-      TokenType.THIS,
-      TokenType.TO,
-      TokenType.UNTIL,
-      TokenType.BY,
-      TokenType.EOF,
+      TokenType.IMPORT, TokenType.STRUCT, TokenType.TRAIT, TokenType.MUTATING,
+      TokenType.STATIC, TokenType.WITH, TokenType.FUNC, TokenType.LET, TokenType.CONST,
+      TokenType.RETURN, TokenType.BREAK, TokenType.CONTINUE, TokenType.IF, TokenType.ELSE,
+      TokenType.WHILE, TokenType.FOR, TokenType.MATCH, TokenType.TRUE, TokenType.FALSE,
+      TokenType.NONE, TokenType.THIS, TokenType.TO, TokenType.UNTIL, TokenType.BY, TokenType.EOF,
     ]);
   });
 
-  it("recognizes public, protected, and private visibility keywords without breaking prefixed identifiers", () => {
-    const tokens = tokenize("public protected private publicKey private_id");
+  it("recognizes public, private, and set keywords without breaking prefixed identifiers", () => {
+    const tokens = tokenize("public private publicKey private_id");
     expect(tokens.map((t) => [t.type, t.lexeme])).toEqual([
       [TokenType.PUBLIC, "public"],
-      [TokenType.PROTECTED, "protected"],
       [TokenType.PRIVATE, "private"],
       [TokenType.IDENT, "publicKey"],
       [TokenType.IDENT, "private_id"],

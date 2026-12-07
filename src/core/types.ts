@@ -24,7 +24,8 @@ export type Type =
   | { readonly kind: "Vector"; readonly element: Type }
   | { readonly kind: "Matrix"; readonly element: Type }
   | { readonly kind: "Function"; readonly params: readonly Type[]; readonly returnType: Type; readonly throwsType?: Type; readonly hasParens?: boolean; }
-  | { readonly kind: "Class"; readonly name: string };
+  | { readonly kind: "Struct"; readonly name: string }
+  | { readonly kind: "Trait"; readonly name: string };
 
 export type SubclassChecker = (sub: string, sup: string) => boolean;
 
@@ -52,6 +53,10 @@ export function isOrderedNumeric(t: Type): boolean {
   return isNumeric(t) && !(t.kind === "Primitive" && t.name === "Complex");
 }
 
+function isNominal(t: Type): t is Extract<Type, { kind: "Struct" | "Trait" }> {
+  return t.kind === "Struct" || t.kind === "Trait";
+}
+
 /**
  * Strict subtyping where runtime value representations are directly compatible
  * without emitting a CAST_NUM conversion.
@@ -72,7 +77,7 @@ export function isRepresentationSubtype(
     return isRepresentationSubtype(source, target.inner, isSubclass);
   }
 
-  if (source.kind === "Class" && target.kind === "Class" && isSubclass) {
+  if (isNominal(source) && target.kind === "Trait" && isSubclass) {
     return isSubclass(source.name, target.name);
   }
 
@@ -128,7 +133,8 @@ export function typeToString(t: Type): string {
     case "Map": return `Map<${typeToString(t.key)}, ${typeToString(t.value)}>`;
     case "Vector": return `Vector<${typeToString(t.element)}>`;
     case "Matrix": return `Matrix<${typeToString(t.element)}>`;
-    case "Class": return t.name;
+    case "Struct": return t.name;
+    case "Trait": return t.name;
     case "Function": {
       const th = t.throwsType ? ` throws ${typeToString(t.throwsType)}` : "";
       return `(${t.params.map(typeToString).join(", ")}) -> ${typeToString(t.returnType)}${th}`;
@@ -152,7 +158,8 @@ export function typeEquals(a: Type, b: Type): boolean {
     }
     case "Vector":
     case "Matrix": return typeEquals(a.element, (b as typeof a).element);
-    case "Class": return a.name === (b as typeof a).name;
+    case "Struct": return a.name === (b as typeof a).name;
+    case "Trait": return a.name === (b as typeof a).name;
     case "Function": {
       const bf = b as typeof a;
       const throwsEq =
@@ -206,7 +213,7 @@ export function isAssignable(source: Type, target: Type, isSubclass?: SubclassCh
     return isAssignable(source, target.inner, isSubclass);
   }
 
-  if (source.kind === "Class" && target.kind === "Class" && isSubclass) {
+  if (isNominal(source) && target.kind === "Trait" && isSubclass) {
     return isSubclass(source.name, target.name);
   }
 
@@ -245,7 +252,7 @@ export function isThrowsCompatible(
   if (!source) return true;
   if (!target) return false;
   if (typeEquals(source, target)) return true;
-  if (source.kind === "Class" && target.kind === "Class" && isSubclass) {
+  if (isNominal(source) && target.kind === "Trait" && isSubclass) {
     return isSubclass(source.name, target.name);
   }
   return false;
@@ -287,9 +294,9 @@ export function commonType(a: Type, b: Type, isSubclass?: SubclassChecker, commo
 
   if (isAssignable(a, b, isSubclass)) return b;
   if (isAssignable(b, a, isSubclass)) return a;
-  if (a.kind === "Class" && b.kind === "Class" && commonAncestor) {
+  if (isNominal(a) && isNominal(b) && commonAncestor) {
     const anc = commonAncestor(a.name, b.name);
-    if (anc) return { kind: "Class", name: anc };
+    if (anc) return { kind: "Trait", name: anc };
   }
   return undefined;
 }

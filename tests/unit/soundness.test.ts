@@ -12,7 +12,8 @@ function runQED(code: string) {
     analysis.exprTypes,
     analysis.modules,
     analysis.resolvedNames,
-    analysis.coercions
+    analysis.coercions,
+    analysis.structTraits,
   );
   const vm = new VM();
   vm.run(proto);
@@ -22,14 +23,14 @@ function runQED(code: string) {
 describe("QED Type Soundness", () => {
   it("Rejects representation-changing covariant method overrides", () => {
     const badNum = analyze(`
-      class Base { func get(): Complex => 1i; }
-      class Sub inherits Base { func get(): Int => 1; }
+      trait Base { func get(): Complex; }
+      struct Sub : Base { func get(): Int => 1; }
     `);
     expect(badNum.ok).toBe(false);
 
     const badVec = analyze(`
-      class Base { func get(): Vector<Double> => <1.0, 2.0>; }
-      class Sub inherits Base { func get(): Vector<Int> => <1, 2>; }
+      trait Base { func get(): Vector<Double>; }
+      struct Sub : Base { func get(): Vector<Int> => <1, 2>; }
     `);
     expect(badVec.ok).toBe(false);
   });
@@ -90,7 +91,7 @@ describe("QED Type Soundness", () => {
     expect(vm.getGlobal("dotFact")).toEqual({ kind: "Int", value: 1 });
   });
 
-  it("Rejects calling hoisted functions/classes before captured variables initialize", () => {
+  it("Rejects calling hoisted functions/struct before captured variables initialize", () => {
     const blockHole = analyze(`
       let res: Int = {
         let y = f();
@@ -109,14 +110,14 @@ describe("QED Type Soundness", () => {
     `);
     expect(topHole.ok).toBe(false);
 
-    const classHole = analyze(`
+    const structHole = analyze(`
       let c = Holder();
       let x = 10;
-      class Holder {
+      struct Holder {
         func get(): Int => x;
       }
     `);
-    expect(classHole.ok).toBe(false);
+    expect(structHole.ok).toBe(false);
 
     const valid = runQED(`
       const base = 10;
@@ -128,7 +129,7 @@ describe("QED Type Soundness", () => {
 
   it("Rejects reading uninitialized fields or escaping 'this' in field initializers", () => {
     const forwardField = analyze(`
-      class Bad {
+      struct Bad {
         let a: Int = this.b + 1;
         let b: Int = 10;
       }
@@ -136,7 +137,7 @@ describe("QED Type Soundness", () => {
     expect(forwardField.ok).toBe(false);
 
     const methodInInit = analyze(`
-      class Bad {
+      struct Bad {
         let a: Int = this.compute();
         let b: Int = 10;
         func compute(): Int => this.b;
@@ -145,14 +146,12 @@ describe("QED Type Soundness", () => {
     expect(methodInInit.ok).toBe(false);
 
     const valid = runQED(`
-      class Base {
+      struct Chain {
         let x: Int = 3;
-      }
-      class Sub inherits Base {
         let y: Int = this.x + 1;
         let z: Int = this.y * 2;
       }
-      let s = Sub();
+      let s = Chain();
       let out = s.z;
     `);
     expect(valid.getGlobal("out")).toEqual({ kind: "Int", value: 8 });
@@ -196,10 +195,10 @@ describe("QED Type Soundness", () => {
     expect(analyze(`const grid = [[1, 2]]; grid[0][0] = 9;`).ok).toBe(false);
     expect(analyze(`const a = [1, 2]; let f = a.push;`).ok).toBe(false);
 
-    // Immutable parameters, for-loop vars, const class fields, temporaries & matrix row slices
+    // Immutable parameters, for-loop vars, const struct fields, temporaries & matrix row slices
     expect(analyze(`func f(xs: List<Int>): Void { xs.push(1); }`).ok).toBe(false);
     expect(analyze(`let M = <1, 2; 3, 4>; for row in M { row[0] = 9; }`).ok).toBe(false);
-    expect(analyze(`class B { const xs: List<Int> = [1]; } let b = B(); b.xs.push(2);`).ok).toBe(false);
+    expect(analyze(`struct B { const xs: List<Int> = [1]; } let b = B(); b.xs.push(2);`).ok).toBe(false);
     expect(analyze(`[1, 2].push(3);`).ok).toBe(false);
     expect(analyze(`let M = <1, 2; 3, 4>; M[0][1] = 9;`).ok).toBe(false);
 
@@ -217,8 +216,8 @@ describe("QED Type Soundness", () => {
     M[0, 1] = 9;
     M[0] = <7, 8>;
 
-    class Box { let xs: List<Int> = [1]; }
-    const box = Box();
+    struct Box { let xs: List<Int> = [1]; }
+    let box = Box();
     box.xs.push(2);
   `).ok).toBe(true);
   });

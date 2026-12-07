@@ -542,65 +542,72 @@ describe("Parser - Declarations & Statements", () => {
     });
   });
 
-  it("parses class declarations (empty, inheritance, fields, methods, doc comments)", () => {
-    const stmts = parseProgram(`
-      class Empty {}
-      /// A 2D vector
-      class Vec2 inherits Shape {
-        let x: Float = 0.0;
-        const dim: Int = 2;
-        func norm: Float {
-          return (this.x ** 2).sqrt;
-        }
-      }
-      let after = 1;
-    `).stmts;
-
-    expect(stmts[0]).toMatchObject({
-      kind: "ClassDecl",
-      identifier: { lexeme: "Empty" },
-      members: [],
-    });
-
-    expect(stmts[1]).toMatchObject({
-      kind: "ClassDecl",
-      docComment: "A 2D vector",
-      identifier: { lexeme: "Vec2" },
-      inherits: { lexeme: "Shape" },
-      members: [
-        { kind: "VarDecl", isConst: false, name: { lexeme: "x" } },
-        { kind: "VarDecl", isConst: true, name: { lexeme: "dim" } },
-        { kind: "FuncDecl", identifier: { lexeme: "norm" } },
-      ],
-    });
-
-    expect(stmts[2]).toMatchObject({ kind: "VarDecl", name: { lexeme: "after" } });
-  });
-
-  it("parses public, protected, and private class member modifiers, preserves doc comments, and rejects invalid placement", () => {
+  it("parses struct, trait, uninitialized fields, modifiers, and with expressions", () => {
     const { stmts, diagnostics } = parseProgram(`
-      class Secret {
-        /// Private field doc
-        private let hidden: Int = 1;
-        protected const shared: Int = 2;
-        public func get(): Int => this.hidden;
-        func defaultPub(): Int => this.shared;
+      struct Empty {}
+
+      trait Printable {
+        func format(): String;
       }
+
+      trait Shape : Printable {
+        func area: Double;
+        mutating func scale(k: Double): Void;
+      }
+
+      /// A 2D circle
+      struct Circle : Shape, Printable {
+        /// Uninitialized const
+        public const id: Int;
+        public private(set) let r: Double = 1.0;
+        private let tag: String?;
+        public static const unit: Circle = Circle(0, 1.0);
+
+        mutating func scale(k: Double): Void { this.r *= k; }
+        static func make(r: Double): Circle => Circle(1, r);
+      }
+
+      let c2 = c1 with { id: 2, r: 5.0 };
     `);
+
     expect(diagnostics).toEqual([]);
-    expect(stmts[0]).toMatchObject({
-      kind: "ClassDecl",
-      members: [
-        { kind: "VarDecl", visibility: "private", docComment: "Private field doc", name: { lexeme: "hidden" } },
-        { kind: "VarDecl", visibility: "protected", isConst: true, name: { lexeme: "shared" } },
-        { kind: "FuncDecl", visibility: "public", identifier: { lexeme: "get" } },
-        { kind: "FuncDecl", visibility: "public", identifier: { lexeme: "defaultPub" } },
+    expect(stmts[0]).toMatchObject({ kind: "StructDecl", identifier: { lexeme: "Empty" }, traits: [], members: [] });
+    expect(stmts[2]).toMatchObject({
+      kind: "TraitDecl",
+      identifier: { lexeme: "Shape" },
+      parents: [{ lexeme: "Printable" }],
+      methods: [
+        { identifier: { lexeme: "area" }, hasParens: false, isMutating: false },
+        { identifier: { lexeme: "scale" }, hasParens: true, isMutating: true },
       ],
     });
+    expect(stmts[3]).toMatchObject({
+      kind: "StructDecl",
+      docComment: "A 2D circle",
+      traits: [{ lexeme: "Shape" }, { lexeme: "Printable" }],
+      members: [
+        { kind: "VarDecl", isConst: true, visibility: "public", docComment: "Uninitialized const", initializer: undefined },
+        { kind: "VarDecl", isConst: false, visibility: "public", setVisibility: "private", name: { lexeme: "r" } },
+        { kind: "VarDecl", isConst: false, visibility: "private", initializer: undefined },
+        { kind: "VarDecl", isConst: true, isStatic: true, name: { lexeme: "unit" } },
+        { kind: "FuncDecl", isMutating: true, identifier: { lexeme: "scale" } },
+        { kind: "FuncDecl", isStatic: true, identifier: { lexeme: "make" } },
+      ],
+    });
+    expect(stmts[4]).toMatchObject({
+      kind: "VarDecl",
+      initializer: { kind: "WithExpr", updates: [{ name: { lexeme: "id" } }, { name: { lexeme: "r" } }] },
+    });
 
-    expect(parseProgram("private let x = 1;").diagnostics[0].message).toMatch(/only be used on class members/);
-    expect(parseProgram("protected func f() => 1;").diagnostics[0].message).toMatch(/only be used on class members/);
-    expect(parseProgram("class A { private public let x = 1; }").diagnostics[0].message).toMatch(/Duplicate visibility/);
+    // Invalid modifier & syntax rejections
+    expect(parseProgram("private let x = 1;").diagnostics[0].message).toMatch(/only be used on struct or trait/);
+    expect(parseProgram("mutating func f() => 1;").diagnostics[0].message).toMatch(/only be used on struct or trait/);
+    expect(parseProgram("struct A { private public let x = 1; }").diagnostics[0].message).toMatch(/Duplicate visibility/);
+    expect(parseProgram("struct A { static mutating func f() {} }").diagnostics[0].message).toMatch(/Conflicting/);
+    expect(parseProgram("struct A { mutating let x = 1; }").diagnostics[0].message).toMatch(/only be used on methods/);
+    expect(parseProgram("struct A { public private(set) const x = 1; }").diagnostics[0].message).toMatch(/cannot be used on 'const'/);
+    expect(parseProgram("struct A { let x; }").diagnostics[0].message).toMatch(/requires an explicit type annotation/);
+    expect(parseProgram("let y = x with {};").diagnostics[0].message).toMatch(/at least one field/);
   });
 
   it("parses return, break (with and without value), and continue statements", () => {
@@ -636,7 +643,7 @@ describe("Parser - Syntax Error Detection", () => {
     expect(parseProgram("let x: Map<Int> = 0;").diagnostics[0].message).toMatch(/Expected ','/);
     expect(parseProgram("let x = 5").diagnostics[0].message).toMatch(/Expected ';'/);
     expect(parseProgram("import 123;").diagnostics[0].message).toMatch(/Expected string/);
-    expect(parseProgram("class Foo { let x = 1;").diagnostics[0].message).toMatch(/Expected '}'/);
+    expect(parseProgram("struct Foo { let x = 1;").diagnostics[0].message).toMatch(/Expected '}'/);
     expect(parseProgram("func f(a: Int b: Int) {}").diagnostics[0].message).toMatch(/Expected '\)'/);
     expect(parseProgram("func f() => 1").diagnostics[0].message).toMatch(/Expected ';'/);
     expect(parseProgram("continue").diagnostics[0].message).toMatch(/Expected ';'/);
@@ -744,7 +751,7 @@ describe("Parser - Precedence, Control-Flow & Constructor Edge Cases", () => {
     expect(stmts[3]).toMatchObject({ kind: "FuncDecl", hasParens: true });
   });
 
-  it("parses blocks starting with statement keywords and rejects malformed control flow / class bodies", () => {
+  it("parses blocks starting with statement keywords and rejects malformed control flow / struct bodies", () => {
     expect(parseExpr("{ func f() => 1; f() }")).toMatchObject({
       kind: "Block",
       statements: [{ kind: "FuncDecl" }],
@@ -753,6 +760,6 @@ describe("Parser - Precedence, Control-Flow & Constructor Edge Cases", () => {
     expect(() => parseExpr("if a b")).toThrow(/Expected '\{' or '=>'/);
     expect(() => parseExpr("if a => 1 else 2")).toThrow(/Expected '\{', 'if', or '=>'/);
     expect(() => parseExpr("match x { 1 => 2 3 => 4 }")).toThrow(/Expected '\}'/);
-    expect(parseProgram("class A { 123; }").diagnostics[0].message).toMatch(/Expected 'let', 'const', or 'func'/);
+    expect(parseProgram("struct A { 123; }").diagnostics[0].message).toMatch(/Expected 'let', 'const', or 'func'/);
   });
 });

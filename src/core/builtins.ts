@@ -8,8 +8,8 @@ export interface BuiltinMemberInfo {
   readonly mutating?: boolean;
 }
 
-const MathErrorType: Type = { kind: "Class", name: "MathError" };
-const ValueErrorType: Type = { kind: "Class", name: "ValueError" };
+const MathErrorType: Type = { kind: "Struct", name: "MathError" };
+const ValueErrorType: Type = { kind: "Struct", name: "ValueError" };
 
 const fn = (
   params: readonly Type[],

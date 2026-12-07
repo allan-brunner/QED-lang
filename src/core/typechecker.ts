@@ -12,7 +12,8 @@ export type ModuleLoader = (importPath: string) => {
 
 interface ModuleExports {
   readonly symbols: Map<string, SymbolEntry>;
-  readonly classes: Map<string, ClassInfo>;
+  readonly structs: Map<string, StructInfo>;
+  readonly traits: Map<string, TraitInfo>;
   readonly modules: Map<string, readonly Stmt[]>;
   readonly exprTypes: Map<Expr, Type>;
   readonly resolvedNames: Map<Stmt | Expr, string>;
@@ -28,17 +29,9 @@ export interface TypeCheckerOptions {
 }
 
 export type SymbolKind =
-  | "variable"
-  | "const"
-  | "parameter"
-  | "function"
-  | "method"
-  | "field"
-  | "property"
-  | "class"
-  | "type"
-  | "module"
-  | "keyword";
+  | "variable" | "const" | "parameter" | "function"
+  | "method" | "field" | "property"
+  | "struct" | "trait" | "type" | "module" | "keyword";
 
 export interface HoverEntry {
   readonly line: number;
@@ -50,14 +43,13 @@ export interface HoverEntry {
 }
 
 export type CompletionProbe =
-  | { readonly kind: "member"; readonly objType: Type; readonly currentClass?: string }
-  | { readonly kind: "super"; readonly parentClass: string; readonly currentClass: string }
+  | { readonly kind: "member"; readonly objType: Type; readonly currentStruct?: string }
+  | { readonly kind: "static"; readonly structName: string; readonly currentStruct?: string }
   | { readonly kind: "type"; readonly allowVoid: boolean }
   | {
     readonly kind: "identifier";
     readonly symbols: ReadonlyMap<string, SymbolEntry>;
-    readonly inClass: boolean;
-    readonly hasSuper: boolean;
+    readonly inStruct: boolean;
     readonly inMethod: boolean;
   };
 
@@ -78,9 +70,11 @@ interface FuncContext {
 export interface FieldInfo {
   readonly type: Type;
   readonly isConst: boolean;
-  readonly visibility: Visibility;
-  readonly declaringClass: string;
-  readonly runtimeName: string;
+  readonly isStatic: boolean;
+  readonly hasDefault: boolean;
+  readonly getVisibility: Visibility;
+  readonly setVisibility: Visibility;
+  readonly declaringStruct: string;
   readonly token: Token;
   readonly declOrder: number;
   readonly doc?: string;
@@ -88,15 +82,28 @@ export interface FieldInfo {
 
 export interface MethodInfo extends FuncOverload {
   readonly visibility: Visibility;
-  readonly declaringClass: string;
+  readonly isStatic: boolean;
+  readonly isMutating: boolean;
+  readonly declaringStruct: string;
   readonly token: Token;
 }
 
-interface ClassInfo {
+export interface StructInfo {
   readonly name: string;
-  parent?: string;
+  readonly traits: Set<string>;
+  readonly directTraits: string[];
   readonly doc?: string;
   readonly fields: Map<string, FieldInfo>;
+  readonly staticFields: Map<string, FieldInfo>;
+  readonly methods: Map<string, MethodInfo[]>;
+  readonly staticMethods: Map<string, MethodInfo[]>;
+}
+
+export interface TraitInfo {
+  readonly name: string;
+  readonly parents: string[];
+  readonly allParents: Set<string>;
+  readonly doc?: string;
   readonly methods: Map<string, MethodInfo[]>;
 }
 
@@ -117,68 +124,104 @@ const SYNTH_TOKEN: Token = {
   column: 1,
 };
 
-function makeBuiltinErrorClasses(): ReadonlyMap<string, ClassInfo> {
-  const errInits: MethodInfo[] = [
-    {
-      params: [Types.String],
-      returnType: Types.Void,
-      hasParens: true,
-      mangledName: mangleFuncName("init", [Types.String]),
-      token: SYNTH_TOKEN,
-      doc: "Creates an error with a descriptive message.",
-      visibility: "public",
-      declaringClass: "Error"
-    },
-    {
-      params: [],
-      returnType: Types.Void,
-      hasParens: true,
-      mangledName: mangleFuncName("init", []),
-      token: SYNTH_TOKEN,
-      doc: "Creates an error with an empty message.",
-      visibility: "public",
-      declaringClass: "Error"
-    },
-  ];
-
-  const errorCls: ClassInfo = {
+function makeBuiltinErrors(): {
+  traits: ReadonlyMap<string, TraitInfo>;
+  structs: ReadonlyMap<string, StructInfo>;
+} {
+  const errorTrait: TraitInfo = {
     name: "Error",
-    doc: "Base class for all throwable errors in QED.",
+    parents: [],
+    allParents: new Set(),
+    doc: "Base trait for all throwable error values in QED.",
+    methods: new Map([
+      [
+        "message",
+        [
+          {
+            params: [],
+            returnType: Types.String,
+            hasParens: false,
+            mangledName: "message",
+            visibility: "public",
+            isStatic: false,
+            isMutating: false,
+            declaringStruct: "Error",
+            token: SYNTH_TOKEN,
+            doc: "Human-readable description of the error.",
+          },
+        ],
+      ],
+    ]),
+  };
+
+  const makeErrStruct = (name: string, doc: string): StructInfo => ({
+    name,
+    traits: new Set(["Error"]),
+    directTraits: ["Error"],
+    doc,
     fields: new Map([
       [
         "message",
         {
           type: Types.String,
           isConst: true,
+          isStatic: false,
+          hasDefault: true,
+          getVisibility: "public",
+          setVisibility: "public",
+          declaringStruct: name,
           token: SYNTH_TOKEN,
           declOrder: 0,
           doc: "Human-readable description of the error.",
-          visibility: "public",
-          declaringClass: "Error",
-          runtimeName: "message"
         },
       ],
     ]),
-    methods: new Map([["init", errInits]]),
-  };
-
-  const makeSub = (name: string, doc: string): ClassInfo => ({
-    name,
-    parent: "Error",
-    doc,
-    fields: new Map(),
-    methods: new Map(),
+    staticFields: new Map(),
+    methods: new Map([
+      [
+        "init",
+        [
+          {
+            params: [Types.String],
+            returnType: Types.Void,
+            hasParens: true,
+            mangledName: mangleFuncName("init", [Types.String]),
+            visibility: "public",
+            isStatic: false,
+            isMutating: false,
+            declaringStruct: name,
+            token: SYNTH_TOKEN,
+            doc: "Creates an error with a descriptive message.",
+          },
+          {
+            params: [],
+            returnType: Types.Void,
+            hasParens: true,
+            mangledName: mangleFuncName("init", []),
+            visibility: "public",
+            isStatic: false,
+            isMutating: false,
+            declaringStruct: name,
+            token: SYNTH_TOKEN,
+            doc: "Creates an error with an empty message.",
+          },
+        ],
+      ],
+    ]),
+    staticMethods: new Map(),
   });
 
-  return new Map<string, ClassInfo>([
-    ["Error", errorCls],
-    ["MathError", makeSub("MathError", "Arithmetic or linear algebra failure (division by zero, singular matrix, negative factorial, etc.).")],
-    ["BoundsError", makeSub("BoundsError", "Index out of bounds or missing Map key.")],
-    ["ValueError", makeSub("ValueError", "Invalid value or empty Optional unwrap.")],
-  ]);
+  return {
+    traits: new Map([["Error", errorTrait]]),
+    structs: new Map([
+      ["MathError", makeErrStruct("MathError", "Arithmetic or linear algebra failure.")],
+      ["BoundsError", makeErrStruct("BoundsError", "Index out of bounds or missing Map key.")],
+      ["ValueError", makeErrStruct("ValueError", "Invalid value or empty Optional unwrap.")],
+    ]),
+  };
 }
 
-const BUILTIN_ERROR_CLASSES = makeBuiltinErrorClasses();
+const BUILTIN_ERRORS = makeBuiltinErrors();
 
 export class TypeChecker {
   private scope = new Scope();
@@ -191,8 +234,12 @@ export class TypeChecker {
   private loopStack: LoopContext[] = [];
   private readonly funcStack: FuncContext[] = [];
 
-  private readonly classes = new Map<string, ClassInfo>();
-  private currentClass?: ClassInfo;
+  private readonly structs = new Map<string, StructInfo>();
+  private readonly traits = new Map<string, TraitInfo>();
+  private currentStruct?: StructInfo;
+  private inMutatingMethod = false;
+  private inStaticMethod = false;
+  private initAssigned?: Set<string>;
 
   private tryCatchStack: Array<readonly Type[]> = [];
   private inFinallyDepth = 0;
@@ -227,41 +274,49 @@ export class TypeChecker {
     }
   }
 
-  private commonClassAncestor = (a: string, b: string): string | undefined => {
-    if (a === b) return a;
-    const ancestorsA = new Set<string>();
-    let curr: string | undefined = a;
-    while (curr) {
-      ancestorsA.add(curr);
-      curr = this.classes.get(curr)?.parent;
-    }
-    curr = b;
-    while (curr) {
-      if (ancestorsA.has(curr)) return curr;
-      curr = this.classes.get(curr)?.parent;
-    }
+  private conformsTo = (sub: string, sup: string): boolean => {
+    if (sub === sup) return true;
+    const st = this.structs.get(sub);
+    if (st) return st.traits.has(sup);
+    const tr = this.traits.get(sub);
+    if (tr) return tr.allParents.has(sup);
+    return false;
+  };
+
+  private commonTraitAncestor = (a: string, b: string): string | undefined => {
+    const traitsOf = (name: string): Set<string> => {
+      const st = this.structs.get(name);
+      if (st) return new Set(st.traits);
+      const tr = this.traits.get(name);
+      if (tr) return new Set([name, ...tr.allParents]);
+      return new Set();
+    };
+    const setA = traitsOf(a);
+    const setB = traitsOf(b);
+    const shared = [...setA].filter((t) => setB.has(t));
+    if (shared.length === 0) return undefined;
+    const minimal = shared.filter(
+      (cand) => !shared.some((other) => other !== cand && this.conformsTo(other, cand))
+    );
+    if (minimal.length === 1) return minimal[0];
+    if (shared.includes("Error")) return "Error";
     return undefined;
   };
 
   private isErrorType(t: Type): boolean {
-    return t.kind === "Class" && (t.name === "Error" || this.isSubclass(t.name, "Error"));
+    return (
+      (t.kind === "Trait" && (t.name === "Error" || this.conformsTo(t.name, "Error"))) ||
+      (t.kind === "Struct" && this.conformsTo(t.name, "Error"))
+    );
   }
 
   private isErrorCovered(errType: Type, catchType: Type): boolean {
     if (typeEquals(errType, catchType)) return true;
     return (
-      errType.kind === "Class" &&
-      catchType.kind === "Class" &&
-      this.isSubclass(errType.name, catchType.name)
+      (errType.kind === "Struct" || errType.kind === "Trait") &&
+      catchType.kind === "Trait" &&
+      this.conformsTo(errType.name, catchType.name)
     );
-  }
-
-  private privateRuntimeKey(className: string, key: string): string {
-    return `${className}#${key}`;
-  }
-
-  private visibilityRank(v: Visibility): number {
-    return v === "private" ? 0 : v === "protected" ? 1 : 2;
   }
 
   private visPrefix(v: Visibility): string {
@@ -270,55 +325,44 @@ export class TypeChecker {
 
   public isMemberAccessible(
     visibility: Visibility,
-    declaringClass: string,
-    receiverClass: string,
-    fromClass?: string,
-    isSuper = false
+    declaringStruct: string,
+    fromStruct?: string
   ): boolean {
     if (visibility === "public") return true;
-    if (!fromClass) return false;
-
-    if (visibility === "private") {
-      return !isSuper && fromClass === declaringClass;
-    }
-
-    // protected: caller must be declaringClass or a subclass,
-    // and (unless calling via `super`) receiver must be an instance of caller or its subclass
-    const inHierarchy = fromClass === declaringClass || this.isSubclass(fromClass, declaringClass);
-    if (!inHierarchy) return false;
-    if (isSuper) return true;
-    return receiverClass === fromClass || this.isSubclass(receiverClass, fromClass);
+    return fromStruct === declaringStruct;
   }
 
   private assertMemberAccessible(
     visibility: Visibility,
-    declaringClass: string,
-    receiverClass: string,
+    declaringStruct: string,
     kind: "field" | "method" | "constructor",
     name: string,
     token: Token,
-    isSuper = false
+    action: "access" | "modify" = "access"
   ): void {
-    const from = this.currentClass?.name;
-    if (this.isMemberAccessible(visibility, declaringClass, receiverClass, from, isSuper)) {
+    if (this.isMemberAccessible(visibility, declaringStruct, this.currentStruct?.name)) {
       return;
     }
-    if (visibility === "private") {
-      throw new TypeCheckError(
-        `Cannot access private ${kind} '${name}' of class '${declaringClass}'.`,
-        token
-      );
-    }
-    if (from && (from === declaringClass || this.isSubclass(from, declaringClass))) {
-      throw new TypeCheckError(
-        `Protected ${kind} '${name}' of class '${declaringClass}' is only accessible through an instance of '${from}' or its subclasses.`,
-        token
-      );
-    }
     throw new TypeCheckError(
-      `Cannot access protected ${kind} '${name}' of class '${declaringClass}' from outside its class hierarchy.`,
+      `Cannot ${action} private ${kind} '${name}' of struct '${declaringStruct}'.`,
       token
     );
+  }
+
+  private checkAllFieldsInitialized(token: Token, action?: string): void {
+    if (!this.initAssigned || !this.currentStruct) return;
+    const missing: string[] = [];
+    for (const [name, field] of this.currentStruct.fields) {
+      if (!field.hasDefault && field.type.kind !== "Optional" && !this.initAssigned.has(name)) {
+        missing.push(name);
+      }
+    }
+    if (missing.length > 0) {
+      const detail = action
+        ? `Cannot ${action} before initializing non-optional field(s): ${missing.join(", ")}.`
+        : `Struct '${this.currentStruct.name}' 'init' must initialize non-optional field(s): ${missing.join(", ")}.`;
+      throw new TypeCheckError(detail, token);
+    }
   }
 
   constructor(options: TypeCheckerOptions = {}) {
@@ -327,9 +371,8 @@ export class TypeChecker {
     this.loadingModules = options.loadingModules ?? new Set();
     this.collectIntelliSense = options.collectIntelliSense ?? false;
     this.completionProbe = options.completionProbe;
-    for (const [name, info] of BUILTIN_ERROR_CLASSES) {
-      this.classes.set(name, info);
-    }
+    for (const [name, info] of BUILTIN_ERRORS.traits) this.traits.set(name, info);
+    for (const [name, info] of BUILTIN_ERRORS.structs) this.structs.set(name, info);
   }
 
   public checkProgram(stmts: readonly Stmt[]): Diagnostic[] {
@@ -338,28 +381,66 @@ export class TypeChecker {
     this.diagnostics = [];
     this.hoverEntries.length = 0;
     this.probeResult = undefined;
+
     for (const stmt of stmts) {
       if (stmt.kind === "ImportDecl") this.capture(() => this.processImport(stmt));
     }
+
+    // Pass 1: register trait & struct names
     for (const stmt of stmts) {
-      if (stmt.kind !== "ClassDecl") continue;
-      this.capture(() => {
-        const name = stmt.identifier.lexeme;
-        if (this.classes.has(name)) {
-          throw new TypeCheckError(`Class '${name}' is already declared.`, stmt.identifier);
-        }
-        this.classes.set(name, { name, doc: stmt.docComment, fields: new Map(), methods: new Map() });
-      });
-    }
-    for (const stmt of stmts) {
-      if (stmt.kind === "ClassDecl" && stmt.inherits) {
-        this.capture(() => this.linkSuperclass(stmt));
+      if (stmt.kind === "TraitDecl") {
+        this.capture(() => {
+          const name = stmt.identifier.lexeme;
+          if (this.traits.has(name) || this.structs.has(name)) {
+            throw new TypeCheckError(`Type '${name}' is already declared.`, stmt.identifier);
+          }
+          this.traits.set(name, {
+            name,
+            parents: [],
+            allParents: new Set(),
+            doc: stmt.docComment,
+            methods: new Map(),
+          });
+        });
+      } else if (stmt.kind === "StructDecl") {
+        this.capture(() => {
+          const name = stmt.identifier.lexeme;
+          if (this.structs.has(name) || this.traits.has(name)) {
+            throw new TypeCheckError(`Type '${name}' is already declared.`, stmt.identifier);
+          }
+          this.structs.set(name, {
+            name,
+            traits: new Set(),
+            directTraits: [],
+            doc: stmt.docComment,
+            fields: new Map(),
+            staticFields: new Map(),
+            methods: new Map(),
+            staticMethods: new Map(),
+          });
+        });
       }
     }
+
+    // Pass 2: link trait parents with cycle check and struct traits
+    for (const stmt of stmts) {
+      if (stmt.kind === "TraitDecl") this.capture(() => this.linkTraitParents(stmt));
+    }
+    for (const stmt of stmts) {
+      if (stmt.kind === "TraitDecl") this.capture(() => this.computeTraitAncestors(stmt));
+    }
+    for (const stmt of stmts) {
+      if (stmt.kind === "StructDecl") this.capture(() => this.linkStructTraits(stmt));
+    }
+
+    // Pass 3: hoist signatures
     for (const stmt of stmts) {
       if (stmt.kind === "FuncDecl") this.capture(() => this.hoistFuncSignature(stmt));
-      else if (stmt.kind === "ClassDecl") this.capture(() => this.hoistClassMembers(stmt));
+      else if (stmt.kind === "TraitDecl") this.capture(() => this.hoistTraitMethods(stmt));
+      else if (stmt.kind === "StructDecl") this.capture(() => this.hoistStructMembers(stmt));
     }
+
+    // Pass 4: check statements & bodies
     const topTracker = this.createInitTracker(this.scope);
     this.initStack.push(topTracker);
     try {
@@ -372,127 +453,288 @@ export class TypeChecker {
       this.initStack.pop();
     }
 
+    // Pass 5: validate trait conformance & uninitialized fields without init
     for (const stmt of stmts) {
-      if (stmt.kind === "ClassDecl" && stmt.inherits) {
-        this.capture(() => this.validateClassOverrides(stmt.identifier.lexeme));
+      if (stmt.kind === "StructDecl") {
+        this.capture(() => this.validateStructConformance(stmt.identifier.lexeme));
       }
     }
 
     return this.diagnostics;
   }
 
-  private linkSuperclass(stmt: Stmt): void {
-    if (stmt.kind === "ClassDecl" && stmt.inherits) {
-      const cls = this.classes.get(stmt.identifier.lexeme)!;
-      const parentName = stmt.inherits.lexeme;
-
-      if (!this.classes.has(parentName)) {
-        throw new TypeCheckError(`Superclass '${parentName}' is not defined.`, stmt.inherits);
+  private linkTraitParents(stmt: Extract<Stmt, { kind: "TraitDecl" }>): void {
+    const tr = this.traits.get(stmt.identifier.lexeme)!;
+    for (const parentTok of stmt.parents) {
+      const pName = parentTok.lexeme;
+      const parent = this.traits.get(pName);
+      if (!parent) {
+        throw new TypeCheckError(`Parent trait '${pName}' is not defined.`, parentTok);
       }
-      cls.parent = parentName;
-      const parentCls = this.classes.get(parentName);
-      this.recordHover(
-        stmt.inherits,
-        "class",
-        `class ${parentCls?.name}${parentCls?.parent ? ` inherits ${parentCls.parent}` : ""}`,
-        parentCls?.doc
-      );
+      tr.parents.push(pName);
+      this.recordHover(parentTok, "trait", `trait ${parent.name}`, parent.doc);
+    }
+  }
 
-      // Cycle detection
-      let cursor: string | undefined = parentName;
-      while (cursor) {
-        if (cursor === cls.name) {
-          throw new TypeCheckError(`Circular inheritance detected involving '${cls.name}'.`, stmt.inherits);
+  private computeTraitAncestors(stmt: Extract<Stmt, { kind: "TraitDecl" }>): void {
+    const tr = this.traits.get(stmt.identifier.lexeme)!;
+    const visit = (curr: string, stack: Set<string>): void => {
+      const info = this.traits.get(curr);
+      if (!info) return;
+      for (const p of info.parents) {
+        if (p === tr.name || stack.has(p)) {
+          throw new TypeCheckError(
+            `Circular trait inheritance detected involving '${tr.name}'.`,
+            stmt.identifier
+          );
         }
-        cursor = this.classes.get(cursor)?.parent;
+        tr.allParents.add(p);
+        stack.add(p);
+        visit(p, stack);
+        stack.delete(p);
+      }
+    };
+    visit(tr.name, new Set([tr.name]));
+  }
+
+  private linkStructTraits(stmt: Extract<Stmt, { kind: "StructDecl" }>): void {
+    const st = this.structs.get(stmt.identifier.lexeme)!;
+    for (const tok of stmt.traits) {
+      const tName = tok.lexeme;
+      const tr = this.traits.get(tName);
+      if (!tr) {
+        throw new TypeCheckError(
+          `'${tName}' is not a trait (structs can only conform to traits).`,
+          tok
+        );
+      }
+      st.directTraits.push(tName);
+      st.traits.add(tName);
+      for (const anc of tr.allParents) st.traits.add(anc);
+      this.recordHover(tok, "trait", `trait ${tr.name}`, tr.doc);
+    }
+  }
+
+  private hoistTraitMethods(stmt: Extract<Stmt, { kind: "TraitDecl" }>): void {
+    const tr = this.traits.get(stmt.identifier.lexeme)!;
+    for (const sig of stmt.methods) {
+      const name = sig.identifier.lexeme;
+      if (name === "init") {
+        throw new TypeCheckError("Traits cannot declare 'init' constructors.", sig.identifier);
+      }
+      const params = sig.params.map((p) => {
+        if (!p.typeAnnotation) {
+          throw new TypeCheckError(`Parameter '${p.name.lexeme}' in trait '${tr.name}.${name}' requires a type annotation.`, p.name);
+        }
+        return this.resolveTypeNode(p.typeAnnotation);
+      });
+      const returnType = sig.returnType ? this.resolveTypeNode(sig.returnType, true) : Types.Void;
+      const throwsType = sig.throwsType ? this.resolveErrorType(sig.throwsType) : undefined;
+      const mangledName = sig.hasParens ? mangleFuncName(name, params) : name;
+
+      const list = tr.methods.get(name) ?? [];
+      if (list.length > 0) {
+        if (!sig.hasParens || list.some((m) => !m.hasParens)) {
+          throw new TypeCheckError(`Cannot overload parameterless method '${name}' in trait '${tr.name}'.`, sig.identifier);
+        }
+        if (list.some((m) => paramsEqual(m.params, params))) {
+          throw new TypeCheckError(`Duplicate signature for '${tr.name}.${name}'.`, sig.identifier);
+        }
+      }
+      list.push({
+        params,
+        returnType,
+        throwsType,
+        hasParens: sig.hasParens,
+        mangledName,
+        visibility: "public",
+        isStatic: false,
+        isMutating: sig.isMutating,
+        declaringStruct: tr.name,
+        token: sig.identifier,
+        doc: sig.docComment,
+      });
+      tr.methods.set(name, list);
+    }
+  }
+
+  private hoistStructMembers(stmt: Extract<Stmt, { kind: "StructDecl" }>): void {
+    const st = this.structs.get(stmt.identifier.lexeme)!;
+
+    for (let idx = 0; idx < stmt.members.length; idx++) {
+      const member = stmt.members[idx];
+      if (member.kind === "VarDecl" && member.typeAnnotation) {
+        const fieldName = member.name.lexeme;
+        const targetFields = member.isStatic ? st.staticFields : st.fields;
+        const targetMethods = member.isStatic ? st.staticMethods : st.methods;
+        if (targetFields.has(fieldName) || targetMethods.has(fieldName)) {
+          throw new TypeCheckError(`Duplicate member '${fieldName}' in struct '${st.name}'.`, member.name);
+        }
+        const getVis: Visibility = member.visibility ?? "public";
+        const setVis: Visibility = member.setVisibility ?? getVis;
+        targetFields.set(fieldName, {
+          type: this.resolveTypeNode(member.typeAnnotation),
+          isConst: member.isConst,
+          isStatic: Boolean(member.isStatic),
+          hasDefault: member.initializer !== undefined,
+          getVisibility: getVis,
+          setVisibility: setVis,
+          declaringStruct: st.name,
+          token: member.name,
+          doc: member.docComment,
+          declOrder: idx,
+        });
+      } else if (member.kind === "FuncDecl") {
+        const methodName = member.identifier.lexeme;
+        const isStatic = Boolean(member.isStatic);
+        const isMutating = Boolean(member.isMutating);
+        if (methodName === "init" && (isStatic || isMutating)) {
+          throw new TypeCheckError("'init' cannot be marked 'static' or 'mutating'.", member.identifier);
+        }
+        const targetFields = isStatic ? st.staticFields : st.fields;
+        const targetMethods = isStatic ? st.staticMethods : st.methods;
+        if (targetFields.has(methodName)) {
+          throw new TypeCheckError(`Duplicate member '${methodName}' in struct '${st.name}'.`, member.identifier);
+        }
+        const params = this.resolveFuncParams(member);
+        const hasParens = member.hasParens ?? true;
+        if (methodName === "init" && !hasParens) {
+          throw new TypeCheckError("'init' constructor must declare parameter parentheses '()'.", member.identifier);
+        }
+        const returnType = member.returnType
+          ? this.resolveTypeNode(member.returnType, true)
+          : methodName === "init"
+            ? Types.Void
+            : undefined;
+        const throwsType = member.throwsType ? this.resolveErrorType(member.throwsType) : undefined;
+        const visibility: Visibility = member.visibility ?? "public";
+        const mangledName = hasParens ? mangleFuncName(methodName, params) : methodName;
+        this.resolvedNames.set(member, mangledName);
+
+        const list = targetMethods.get(methodName) ?? [];
+        if (list.length > 0) {
+          if (!hasParens || list.some((m) => !m.hasParens)) {
+            throw new TypeCheckError(
+              `Cannot overload parameterless method '${methodName}' in struct '${st.name}'.`,
+              member.identifier
+            );
+          }
+          if (list.some((m) => paramsEqual(m.params, params))) {
+            throw new TypeCheckError(
+              `Duplicate overload for method '${st.name}.${methodName}(${params.map(typeToString).join(", ")})'.`,
+              member.identifier
+            );
+          }
+        }
+        list.push({
+          params,
+          returnType,
+          throwsType,
+          hasParens,
+          mangledName,
+          visibility,
+          isStatic,
+          isMutating,
+          declaringStruct: st.name,
+          token: member.identifier,
+          doc: member.docComment,
+        });
+        targetMethods.set(methodName, list);
       }
     }
   }
 
-  private validateClassOverrides(className: string): void {
-    const cls = this.classes.get(className);
-    if (!cls || !cls.parent) return;
-    const parentName = cls.parent;
+  private validateStructConformance(structName: string): void {
+    const st = this.structs.get(structName);
+    if (!st) return;
 
-    for (const [fieldName, field] of cls.fields) {
-      if (this.lookupInheritedField(parentName, fieldName)) {
-        this.diagnostics.push(
-          new TypeCheckError(
-            `Class '${cls.name}' cannot redeclare inherited field '${fieldName}'.`,
-            field.token
-          ).toDiagnostic()
-        );
-      } else if (this.lookupInheritedMethods(parentName, fieldName).length > 0) {
-        this.diagnostics.push(
-          new TypeCheckError(
-            `Field '${fieldName}' in class '${cls.name}' conflicts with inherited method '${fieldName}'.`,
-            field.token
-          ).toDiagnostic()
-        );
+    // Uninitialized non-optional fields require an explicit init
+    const hasInit = (st.methods.get("init")?.length ?? 0) > 0;
+    if (!hasInit) {
+      for (const [fieldName, field] of st.fields) {
+        if (!field.hasDefault && field.type.kind !== "Optional") {
+          this.diagnostics.push(
+            new TypeCheckError(
+              `Struct '${st.name}' has uninitialized non-optional field '${fieldName}' and declares no 'init' constructor.`,
+              field.token
+            ).toDiagnostic()
+          );
+        }
       }
     }
 
-    for (const [methodName, overloads] of cls.methods) {
-      if (methodName === "init") continue;
+    // Check every required method of every conformed trait
+    for (const traitName of st.traits) {
+      const tr = this.traits.get(traitName);
+      if (!tr) continue;
+      for (const [methodName, reqs] of tr.methods) {
+        for (const req of reqs) {
+          // A readable public field satisfies a parameterless non-mutating trait requirement
+          const field = st.fields.get(methodName);
+          if (!req.hasParens && !req.isMutating && field) {
+            if (field.getVisibility !== "public") {
+              this.diagnostics.push(
+                new TypeCheckError(
+                  `Field '${st.name}.${methodName}' must be 'public' to satisfy trait '${traitName}'.`,
+                  field.token
+                ).toDiagnostic()
+              );
+            } else if (req.returnType && !isRepresentationSubtype(field.type, req.returnType, this.conformsTo)) {
+              this.diagnostics.push(
+                new TypeCheckError(
+                  `Field '${st.name}.${methodName}' of type '${typeToString(field.type)}' does not satisfy '${traitName}.${methodName}: ${typeToString(req.returnType)}'.`,
+                  field.token
+                ).toDiagnostic()
+              );
+            }
+            continue;
+          }
 
-      const parentField = this.lookupInheritedField(parentName, methodName);
-      if (parentField) {
-        for (const m of overloads) {
-          this.diagnostics.push(
-            new TypeCheckError(
-              `Method '${methodName}' in class '${cls.name}' conflicts with inherited field '${methodName}'.`,
-              m.token
-            ).toDiagnostic()
+          const impls = st.methods.get(methodName) ?? [];
+          const match = impls.find(
+            (m) => m.hasParens === req.hasParens && paramsEqual(m.params, req.params)
           );
-        }
-        continue;
-      }
-
-      const parentOverloads = this.lookupInheritedMethods(parentName, methodName);
-      if (parentOverloads.length === 0) continue;
-
-      for (const m of overloads) {
-        const parenConflict = parentOverloads.find((pm) => pm.hasParens !== m.hasParens);
-        if (parenConflict) {
-          this.diagnostics.push(
-            new TypeCheckError(
-              `Method '${methodName}' in class '${cls.name}' must match parameterless/parenthesized form of superclass method.`,
-              m.token
-            ).toDiagnostic()
-          );
-          continue;
-        }
-
-        const overridden = parentOverloads.find((pm) => paramsEqual(m.params, pm.params));
-        if (overridden) {
-          if (m.returnType && overridden.returnType) {
-            if (!isRepresentationSubtype(m.returnType, overridden.returnType, this.isSubclass)) {
-              this.diagnostics.push(
-                new TypeCheckError(
-                  `Override '${cls.name}.${methodName}' returns '${typeToString(m.returnType)}', which is not assignable to superclass return type '${typeToString(overridden.returnType)}'.`,
-                  m.token
-                ).toDiagnostic()
-              );
-            }
-            if (!isThrowsCompatible(m.throwsType, overridden.throwsType, this.isSubclass)) {
-              const expected = overridden.throwsType
-                ? `'throws ${typeToString(overridden.throwsType)}'`
-                : "non-throwing";
-              this.diagnostics.push(
-                new TypeCheckError(
-                  `Override '${cls.name}.${methodName}' declares 'throws ${typeToString(m.throwsType!)}', which is incompatible with ${expected} superclass method.`,
-                  m.token
-                ).toDiagnostic()
-              );
-            }
-            if (this.visibilityRank(m.visibility) < this.visibilityRank(overridden.visibility)) {
-              this.diagnostics.push(
-                new TypeCheckError(
-                  `Override '${cls.name}.${methodName}' cannot narrow visibility from '${overridden.visibility}' to '${m.visibility}'.`,
-                  m.token
-                ).toDiagnostic()
-              );
-            }
+          if (!match) {
+            const sig = this.formatOverloadSig(`${traitName}.${methodName}`, req, "");
+            this.diagnostics.push(
+              new TypeCheckError(
+                `Struct '${st.name}' does not implement required trait method '${sig}'.`,
+                req.token
+              ).toDiagnostic()
+            );
+            continue;
+          }
+          if (match.visibility !== "public") {
+            this.diagnostics.push(
+              new TypeCheckError(
+                `Method '${st.name}.${methodName}' must be 'public' to satisfy trait '${traitName}'.`,
+                match.token
+              ).toDiagnostic()
+            );
+          }
+          if (match.isMutating && !req.isMutating) {
+            this.diagnostics.push(
+              new TypeCheckError(
+                `Mutating method '${st.name}.${methodName}' cannot satisfy non-mutating requirement '${traitName}.${methodName}'.`,
+                match.token
+              ).toDiagnostic()
+            );
+          }
+          if (match.returnType && req.returnType && !isRepresentationSubtype(match.returnType, req.returnType, this.conformsTo)) {
+            this.diagnostics.push(
+              new TypeCheckError(
+                `Method '${st.name}.${methodName}' returns '${typeToString(match.returnType)}', incompatible with '${traitName}.${methodName}' returning '${typeToString(req.returnType)}'.`,
+                match.token
+              ).toDiagnostic()
+            );
+          }
+          if (!isThrowsCompatible(match.throwsType, req.throwsType, this.conformsTo)) {
+            this.diagnostics.push(
+              new TypeCheckError(
+                `Method '${st.name}.${methodName}' has incompatible 'throws' clause for trait '${traitName}'.`,
+                match.token
+              ).toDiagnostic()
+            );
           }
         }
       }
@@ -559,7 +801,8 @@ export class TypeChecker {
         modMap.set(importPath, loaded.stmts);
         exports = {
           symbols: new Map(child.scope.entries()),
-          classes: new Map(child.classes),
+          traits: new Map(child.traits),
+          structs: new Map(child.structs),
           modules: modMap,
           exprTypes: new Map(child.exprTypes),
           resolvedNames: new Map(child.resolvedNames),
@@ -588,15 +831,26 @@ export class TypeChecker {
       this.coercions.set(expr, tag);
     }
 
-    for (const [name, clsInfo] of exports.classes) {
-      const existing = this.classes.get(name);
+    for (const [name, clsInfo] of exports.traits) {
+      const existing = this.traits.get(name);
       if (existing && existing !== clsInfo) {
         throw new TypeCheckError(
-          `Import '${importPath}' conflicts with existing class '${name}'.`,
+          `Import '${importPath}' conflicts with existing trait '${name}'.`,
           stmt.path
         );
       }
-      this.classes.set(name, clsInfo);
+      this.traits.set(name, clsInfo);
+    }
+
+    for (const [name, clsInfo] of exports.structs) {
+      const existing = this.structs.get(name);
+      if (existing && existing !== clsInfo) {
+        throw new TypeCheckError(
+          `Import '${importPath}' conflicts with existing struct '${name}'.`,
+          stmt.path
+        );
+      }
+      this.structs.set(name, clsInfo);
     }
 
     for (const [name, entry] of exports.symbols) {
@@ -703,83 +957,6 @@ export class TypeChecker {
     existing.overloads.push(overload);
   }
 
-  private hoistClassMembers(stmt: Extract<Stmt, { kind: "ClassDecl" }>): void {
-    const cls = this.classes.get(stmt.identifier.lexeme)!;
-
-    for (let idx = 0; idx < stmt.members.length; idx++) {
-      const member = stmt.members[idx];
-      if (member.kind === "VarDecl" && member.typeAnnotation) {
-        const fieldName = member.name.lexeme;
-        if (cls.fields.has(fieldName) || cls.methods.has(fieldName)) {
-          throw new TypeCheckError(`Duplicate member '${fieldName}' in class '${cls.name}'.`, member.name);
-        }
-        const visibility: Visibility = member.visibility ?? "public";
-        const runtimeName =
-          visibility === "private" ? this.privateRuntimeKey(cls.name, fieldName) : fieldName;
-        this.resolvedNames.set(member, runtimeName);
-        cls.fields.set(fieldName, {
-          type: this.resolveTypeNode(member.typeAnnotation),
-          isConst: member.isConst,
-          visibility,
-          declaringClass: cls.name,
-          runtimeName,
-          token: member.name,
-          doc: member.docComment,
-          declOrder: idx,
-        });
-      } else if (member.kind === "FuncDecl") {
-        const methodName = member.identifier.lexeme;
-        if (cls.fields.has(methodName)) {
-          throw new TypeCheckError(`Duplicate member '${methodName}' in class '${cls.name}'.`, member.identifier);
-        }
-        const params = this.resolveFuncParams(member);
-        const hasParens = member.hasParens ?? true;
-        if (methodName === "init" && !hasParens) {
-          throw new TypeCheckError("'init' constructor must declare parameter parentheses '()'.", member.identifier);
-        }
-        const returnType = member.returnType
-          ? this.resolveTypeNode(member.returnType, true)
-          : methodName === "init"
-            ? Types.Void
-            : undefined;
-        const throwsType = member.throwsType ? this.resolveErrorType(member.throwsType) : undefined;
-        const visibility: Visibility = member.visibility ?? "public";
-        const baseMangled = mangleFuncName(methodName, params);
-        const mangledName =
-          visibility === "private" ? this.privateRuntimeKey(cls.name, baseMangled) : baseMangled;
-        this.resolvedNames.set(member, mangledName);
-
-        const list = cls.methods.get(methodName) ?? [];
-        if (list.length > 0) {
-          if (!hasParens || list.some((m) => !m.hasParens)) {
-            throw new TypeCheckError(
-              `Cannot overload parameterless method '${methodName}' in class '${cls.name}'.`,
-              member.identifier
-            );
-          }
-          if (list.some((m) => paramsEqual(m.params, params))) {
-            throw new TypeCheckError(
-              `Duplicate overload for method '${cls.name}.${methodName}(${params.map(typeToString).join(", ")})'.`,
-              member.identifier
-            );
-          }
-        }
-        list.push({
-          params,
-          returnType,
-          throwsType,
-          hasParens,
-          mangledName,
-          visibility,
-          declaringClass: cls.name,
-          token: member.identifier,
-          doc: member.docComment,
-        });
-        cls.methods.set(methodName, list);
-      }
-    }
-  }
-
   private checkStmt(stmt: Stmt): void {
     switch (stmt.kind) {
       case "VarDecl": {
@@ -787,15 +964,16 @@ export class TypeChecker {
           ? this.resolveTypeNode(stmt.typeAnnotation)
           : undefined;
 
-        const initType = this.checkExpr(stmt.initializer, expected);
+        const initExpr = stmt.initializer!;
+        const initType = this.checkExpr(initExpr, expected);
 
-        if (expected && !isAssignable(initType, expected, this.isSubclass)) {
+        if (expected && !isAssignable(initType, expected, this.conformsTo)) {
           throw new TypeCheckError(
             `Cannot assign '${typeToString(initType)}' to '${stmt.name.lexeme}' of type '${typeToString(expected)}'.`,
             stmt.name
           );
         }
-        if (expected) this.recordCoercion(stmt.initializer, initType, expected);
+        if (expected) this.recordCoercion(initExpr, initType, expected);
 
         if (!expected && initType.kind === "Primitive" && initType.name === "None") {
           throw new TypeCheckError(
@@ -852,7 +1030,7 @@ export class TypeChecker {
         }
 
         const valType = this.checkExpr(stmt.returned, loop.expectedValue);
-        if (loop.expectedValue && !isAssignable(valType, loop.expectedValue, this.isSubclass)) {
+        if (loop.expectedValue && !isAssignable(valType, loop.expectedValue, this.conformsTo)) {
           throw new TypeCheckError(
             `Cannot break with '${typeToString(valType)}'; expected '${typeToString(loop.expectedValue)}'.`,
             stmt.token
@@ -876,7 +1054,7 @@ export class TypeChecker {
           : Types.Void;
 
         if (fn.declaredReturn) {
-          if (!isAssignable(retType, fn.declaredReturn, this.isSubclass)) {
+          if (!isAssignable(retType, fn.declaredReturn, this.conformsTo)) {
             throw new TypeCheckError(
               `Cannot return '${typeToString(retType)}' from function returning '${typeToString(fn.declaredReturn)}'.`,
               stmt.token
@@ -888,6 +1066,10 @@ export class TypeChecker {
         } else {
           fn.inferredReturns.push({ expr: stmt.returned, type: retType });
         }
+
+        if (this.initAssigned)
+          this.checkAllFieldsInitialized(stmt.token);
+
         return;
       }
 
@@ -908,87 +1090,99 @@ export class TypeChecker {
         return;
       }
 
-      case "ClassDecl": {
+      case "TraitDecl": {
         if (this.scope.parent !== undefined) {
-          throw new TypeCheckError("'class' declarations are only allowed at the top level.", stmt.identifier);
+          throw new TypeCheckError("'trait' declarations are only allowed at the top level.", stmt.identifier);
         }
-        const cls = this.classes.get(stmt.identifier.lexeme)!;
-        const prevClass = this.currentClass;
-        this.currentClass = cls;
-        this.recordHover(stmt.identifier, "class", `class ${cls.name} ${cls.parent ? `inherits ${cls.parent}` : ""}`, cls.doc);
+        const tr = this.traits.get(stmt.identifier.lexeme)!;
+        const pStr = tr.parents.length > 0 ? ` : ${tr.parents.join(", ")}` : "";
+        this.recordHover(stmt.identifier, "trait", `trait ${tr.name}${pStr}`, tr.doc);
+        return;
+      }
+
+      case "StructDecl": {
+        if (this.scope.parent !== undefined) {
+          throw new TypeCheckError("'struct' declarations are only allowed at the top level.", stmt.identifier);
+        }
+        const st = this.structs.get(stmt.identifier.lexeme)!;
+        const prevStruct = this.currentStruct;
+        this.currentStruct = st;
+        const tStr = st.directTraits.length > 0 ? ` : ${st.directTraits.join(", ")}` : "";
+        this.recordHover(stmt.identifier, "struct", `struct ${st.name}${tStr}`, st.doc);
 
         const topTracker = this.findTracker(this.scope);
         if (topTracker) {
-          if (cls.parent) {
-            let set = topTracker.deps.get(`class:${cls.name}`);
-            if (!set) {
-              set = new Set();
-              topTracker.deps.set(`class:${cls.name}`, set);
-            }
-            set.add(`class:${cls.parent}`);
-          }
-          this.enclosingHoisted.push({ tracker: topTracker, key: `class:${cls.name}` });
+          this.enclosingHoisted.push({ tracker: topTracker, key: `struct:${st.name}` });
         }
         try {
           for (let idx = 0; idx < stmt.members.length; idx++) {
             const member = stmt.members[idx];
             if (member.kind !== "VarDecl") continue;
             this.capture(() => {
+              const targetFields = member.isStatic ? st.staticFields : st.fields;
+              const targetMethods = member.isStatic ? st.staticMethods : st.methods;
               const prevFieldOrder = this.initializingFieldOrder;
-              this.initializingFieldOrder = idx;
+              const prevStatic = this.inStaticMethod;
+              this.initializingFieldOrder = member.isStatic ? undefined : idx;
+              this.inStaticMethod = Boolean(member.isStatic);
               try {
                 if (member.typeAnnotation) {
-                  const field = cls.fields.get(member.name.lexeme);
+                  const field = targetFields.get(member.name.lexeme);
                   if (!field) return;
-                  const initType = this.checkExpr(member.initializer, field.type);
-                  if (!isAssignable(initType, field.type, this.isSubclass)) {
-                    throw new TypeCheckError(
-                      `Cannot assign '${typeToString(initType)}' to field '${member.name.lexeme}' of type '${typeToString(field.type)}'.`,
-                      member.name
-                    );
+                  if (member.initializer) {
+                    const initType = this.checkExpr(member.initializer, field.type);
+                    if (!isAssignable(initType, field.type, this.conformsTo)) {
+                      throw new TypeCheckError(
+                        `Cannot assign '${typeToString(initType)}' to field '${member.name.lexeme}' of type '${typeToString(field.type)}'.`,
+                        member.name
+                      );
+                    }
+                    this.recordCoercion(member.initializer, initType, field.type);
                   }
-                  this.recordCoercion(member.initializer, initType, field.type);
+                  const staticStr = field.isStatic ? "static " : "";
                   this.recordHover(
                     member.name,
                     "field",
-                    `${this.visPrefix(member.visibility ?? "public")}${member.isConst ? "const" : "let"} ${cls.name}.${member.name.lexeme}: ${typeToString(field.type)}`,
+                    `${this.visPrefix(field.getVisibility)}${staticStr}${field.isConst ? "const" : "let"} ${st.name}.${member.name.lexeme}: ${typeToString(field.type)}`,
                     field.doc
                   );
                 } else {
                   const fieldName = member.name.lexeme;
-                  if (cls.fields.has(fieldName) || cls.methods.has(fieldName)) {
-                    throw new TypeCheckError(`Duplicate member '${fieldName}' in class '${cls.name}'.`, member.name);
+                  if (targetFields.has(fieldName) || targetMethods.has(fieldName)) {
+                    throw new TypeCheckError(`Duplicate member '${fieldName}' in struct '${st.name}'.`, member.name);
                   }
-                  const initType = this.checkExpr(member.initializer);
+                  const initType = this.checkExpr(member.initializer!);
                   if (initType.kind === "Primitive" && initType.name === "None") {
                     throw new TypeCheckError(
                       `Cannot infer type of field '${fieldName}' from 'None'; add an explicit type annotation.`,
                       member.name
                     );
                   }
-                  const visibility: Visibility = member.visibility ?? "public";
-                  const runtimeName =
-                    visibility === "private" ? this.privateRuntimeKey(cls.name, fieldName) : fieldName;
-                  this.resolvedNames.set(member, runtimeName);
-                  cls.fields.set(fieldName, {
+                  const getVis: Visibility = member.visibility ?? "public";
+                  const setVis: Visibility = member.setVisibility ?? getVis;
+                  targetFields.set(fieldName, {
                     type: initType,
                     isConst: member.isConst,
-                    visibility,
-                    declaringClass: cls.name,
-                    runtimeName,
+                    isStatic: Boolean(member.isStatic),
+                    hasDefault: true,
+                    getVisibility: getVis,
+                    setVisibility: setVis,
+                    declaringStruct: st.name,
                     token: member.name,
                     declOrder: idx,
                     doc: member.docComment,
                   });
+                  const staticStr = member.isStatic ? "static " : "";
                   this.recordHover(
                     member.name,
                     "field",
-                    `${member.isConst ? "const" : "let"} ${cls.name}.${fieldName}: ${typeToString(initType)}`,
+                    `${this.visPrefix(getVis)}${staticStr}${member.isConst ? "const" : "let"} ${st.name}.${fieldName}: ${typeToString(initType)}`,
                     member.docComment
                   );
                 }
               } finally {
                 this.initializingFieldOrder = prevFieldOrder;
+                this.inStaticMethod = prevStatic;
               }
             });
           }
@@ -1000,7 +1194,7 @@ export class TypeChecker {
           }
         } finally {
           if (topTracker) this.enclosingHoisted.pop();
-          this.currentClass = prevClass;
+          this.currentStruct = prevStruct;
         }
         return;
       }
@@ -1029,23 +1223,38 @@ export class TypeChecker {
         : undefined;
     const declaredThrows = stmt.throwsType ? this.resolveErrorType(stmt.throwsType) : undefined;
     const visibility: Visibility = isMethod ? (stmt.visibility ?? "public") : "public";
-    const baseMangled = mangleFuncName(name, paramTypes);
     const mangledName =
-      isMethod && this.currentClass && visibility === "private"
-        ? this.privateRuntimeKey(this.currentClass.name, baseMangled)
-        : baseMangled;
+      isMethod && !stmt.hasParens ? name : mangleFuncName(name, paramTypes);
     this.resolvedNames.set(stmt, mangledName);
+
+    const prevMutating = this.inMutatingMethod;
+    const prevStatic = this.inStaticMethod;
+    const prevInitAssigned = this.initAssigned;
+    this.inMutatingMethod = isMethod && Boolean(stmt.isMutating);
+    this.inStaticMethod = isMethod && Boolean(stmt.isStatic);
+
+    if (isMethod && name === "init" && this.currentStruct) {
+      this.initAssigned = new Set<string>();
+      for (const [fName, f] of this.currentStruct.fields) {
+        if (f.hasDefault) this.initAssigned.add(fName);
+      }
+    } else {
+      this.initAssigned = undefined;
+    }
 
     const recordDeclHover = (retType: Type): void => {
       const paramsStr = (stmt.hasParens ?? true)
         ? `(${paramTypes.map(typeToString).join(", ")})`
         : "";
-      const owner = isMethod && this.currentClass ? `${this.currentClass.name}.` : "";
+      const owner = isMethod && this.currentStruct ? `${this.currentStruct.name}.` : "";
+      const mod = isMethod
+        ? `${this.visPrefix(visibility)}${stmt.isStatic ? "static " : ""}${stmt.isMutating ? "mutating " : ""}`
+        : "";
       const throwStr = declaredThrows ? ` throws ${typeToString(declaredThrows)}` : "";
       this.recordHover(
         stmt.identifier,
         isMethod ? "method" : "function",
-        `${this.visPrefix(visibility)}func ${owner}${name}${paramsStr}: ${typeToString(retType)}${throwStr}`,
+        `${mod}func ${owner}${name}${paramsStr}: ${typeToString(retType)}${throwStr}`,
         stmt.docComment
       );
     };
@@ -1087,6 +1296,9 @@ export class TypeChecker {
       });
 
       bodyType = this.checkExpr(stmt.body, declaredReturn);
+      if (this.initAssigned && !(bodyType.kind === "Primitive" && bodyType.name === "Never")) {
+        this.checkAllFieldsInitialized(stmt.identifier);
+      }
     } finally {
       this.funcStack.pop();
       if (ownerTracker) this.enclosingHoisted.pop();
@@ -1095,15 +1307,20 @@ export class TypeChecker {
       this.currentMethodName = prevMethodName;
       this.tryCatchStack = prevTryStack;
       this.inFinallyDepth = prevFinallyDepth;
+      this.inMutatingMethod = prevMutating;
+      this.inStaticMethod = prevStatic;
+      this.initAssigned = prevInitAssigned;
     }
 
     if (fnCtx.unhandledThrows.length > 0) {
       let combinedName: string | undefined =
-        declaredThrows?.kind === "Class" ? declaredThrows.name : undefined;
+        declaredThrows && (declaredThrows.kind === "Struct" || declaredThrows.kind === "Trait")
+          ? declaredThrows.name
+          : undefined;
       for (const u of fnCtx.unhandledThrows) {
-        if (u.type.kind === "Class") {
+        if (u.type.kind === "Struct" || u.type.kind === "Trait") {
           combinedName = combinedName
-            ? this.commonClassAncestor(combinedName, u.type.name)
+            ? this.commonTraitAncestor(combinedName, u.type.name)
             : u.type.name;
         }
       }
@@ -1122,7 +1339,7 @@ export class TypeChecker {
     }
 
     if (declaredReturn) {
-      if (!isAssignable(bodyType, declaredReturn, this.isSubclass)) {
+      if (!isAssignable(bodyType, declaredReturn, this.conformsTo)) {
         throw new TypeCheckError(
           `Function '${name}' declared return type '${typeToString(declaredReturn)}', but body evaluates to '${typeToString(bodyType)}'.`,
           stmt.identifier
@@ -1141,7 +1358,7 @@ export class TypeChecker {
     if (allReturns.length > 0) {
       inferred = allReturns[0].type;
       for (let i = 1; i < allReturns.length; i++) {
-        const merged = commonType(inferred, allReturns[i].type, this.isSubclass, this.commonClassAncestor);
+        const merged = commonType(inferred, allReturns[i].type, this.conformsTo, this.commonTraitAncestor);
         if (!merged) {
           throw new TypeCheckError(
             `Incompatible return types in function '${name}': '${typeToString(inferred)}' and '${typeToString(allReturns[i].type)}'.`,
@@ -1156,8 +1373,9 @@ export class TypeChecker {
       if (ret.expr) this.recordCoercion(ret.expr, ret.type, inferred);
     }
 
-    if (isMethod && this.currentClass) {
-      const list = this.currentClass.methods.get(name);
+    if (isMethod && this.currentStruct) {
+      const table = stmt.isStatic ? this.currentStruct.staticMethods : this.currentStruct.methods;
+      const list = table.get(name);
       const target = list?.find((m) => m.mangledName === mangledName);
       if (target) target.returnType = inferred;
     } else {
@@ -1201,42 +1419,64 @@ export class TypeChecker {
 
     // MemberAccess
     const prop = target.name.lexeme;
-    let objName: string;
+
+    if (
+      target.object.kind === "Identifier" &&
+      !this.scope.lookup(target.object.name) &&
+      this.structs.has(target.object.name)
+    ) {
+      const st = this.structs.get(target.object.name)!;
+      const field = st.staticFields.get(prop);
+      if (!field) {
+        throw new TypeCheckError(`Struct '${st.name}' has no static field '${prop}'.`, target.name);
+      }
+      this.assertMemberAccessible(field.setVisibility, st.name, "field", prop, target.name, "modify");
+      if (field.isConst) {
+        throw new TypeCheckError(`Cannot reassign static constant field '${st.name}.${prop}'.`, opToken);
+      }
+      this.exprTypes.set(target, field.type);
+      return field.type;
+    }
+
+    let stName: string;
     let field: FieldInfo | undefined;
 
     if (this.initializingFieldOrder !== undefined && target.object.kind === "ThisExpr") {
-      objName = this.currentClass!.name;
-      this.exprTypes.set(target.object, { kind: "Class", name: objName });
+      stName = this.currentStruct!.name;
+      this.exprTypes.set(target.object, { kind: "Struct", name: stName });
       field = this.checkThisFieldInInit(target.name);
-    } else {
-      const objType = this.checkExpr(target.object);
-      if (objType.kind !== "Class") {
-        throw new TypeCheckError(`Cannot assign to property of non-class type '${typeToString(objType)}'.`, opToken);
-      }
-      objName = objType.name;
-      field = this.lookupField(objName, prop);
-    }
-
-    if (!field) {
-      const priv = this.lookupField(objName, prop, true);
-      if (priv) {
+    } else if (this.initAssigned && target.object.kind === "ThisExpr") {
+      stName = this.currentStruct!.name;
+      this.exprTypes.set(target.object, { kind: "Struct", name: stName });
+      field = this.currentStruct!.fields.get(prop);
+      if (field && !this.initAssigned.has(prop) && field.type.kind !== "Optional") {
         throw new TypeCheckError(
-          `Cannot access private field '${prop}' of class '${priv.declaringClass}'.`,
+          `Field '${prop}' cannot be modified before it is initialized in 'init'.`,
           target.name
         );
       }
-      throw new TypeCheckError(`Class '${objName}' has no mutable field '${prop}'.`, target.name);
+    } else {
+      const objType = this.checkExpr(target.object);
+      if (objType.kind !== "Struct") {
+        throw new TypeCheckError(`Cannot assign to property of non-struct type '${typeToString(objType)}'.`, opToken);
+      }
+      this.checkMutableTarget(target.object, "mutate field of", opToken);
+      stName = objType.name;
+      field = this.structs.get(stName)?.fields.get(prop);
     }
-    this.assertMemberAccessible(field.visibility, field.declaringClass, objName, "field", prop, target.name);
+
+    if (!field) {
+      throw new TypeCheckError(`Struct '${stName}' has no mutable field '${prop}'.`, target.name);
+    }
+    this.assertMemberAccessible(field.setVisibility, stName, "field", prop, target.name, "modify");
     if (field.isConst) {
       throw new TypeCheckError(`Cannot reassign constant field '${prop}'.`, opToken);
     }
     this.exprTypes.set(target, field.type);
-    this.resolvedNames.set(target, field.runtimeName);
     this.recordHover(
       target.name,
       "field",
-      `${this.visPrefix(field.visibility)}let ${objName}.${prop}: ${typeToString(field.type)}`,
+      `${this.visPrefix(field.getVisibility)}let ${stName}.${prop}: ${typeToString(field.type)}`,
       field.doc
     );
     return field.type;
@@ -1397,8 +1637,8 @@ export class TypeChecker {
           promoteNumeric(left, right) ||
           (left.kind === "Vector" && right.kind === "Vector") ||
           (left.kind === "Matrix" && right.kind === "Matrix") ||
-          isAssignable(left, right, this.isSubclass) ||
-          isAssignable(right, left, this.isSubclass)
+          isAssignable(left, right, this.conformsTo) ||
+          isAssignable(right, left, this.conformsTo)
         ) {
           return Types.Boolean;
         }
@@ -1407,7 +1647,7 @@ export class TypeChecker {
       // Logical
       case TokenType.AMP_AMP:
       case TokenType.PIPE_PIPE:
-        if (isAssignable(left, Types.Boolean, this.isSubclass) && isAssignable(right, Types.Boolean, this.isSubclass)) {
+        if (isAssignable(left, Types.Boolean, this.conformsTo) && isAssignable(right, Types.Boolean, this.conformsTo)) {
           return Types.Boolean;
         }
         return fail();
@@ -1415,10 +1655,10 @@ export class TypeChecker {
       // Membership
       case TokenType.IN:
         if ((right.kind === "List" || right.kind === "Set" || right.kind === "Deque" || right.kind === "Heap")
-          && isAssignable(left, right.element, this.isSubclass)) {
+          && isAssignable(left, right.element, this.conformsTo)) {
           return Types.Boolean;
         }
-        if (right.kind === "Map" && isAssignable(left, right.key, this.isSubclass)) return Types.Boolean;
+        if (right.kind === "Map" && isAssignable(left, right.key, this.conformsTo)) return Types.Boolean;
         if (
           left.kind === "Primitive" && left.name === "String" &&
           right.kind === "Primitive" && right.name === "String"
@@ -1441,7 +1681,7 @@ export class TypeChecker {
     if (expectedElem) {
       for (const el of elements) {
         const elType = this.checkExpr(el, expectedElem);
-        if (!isAssignable(elType, expectedElem, this.isSubclass)) {
+        if (!isAssignable(elType, expectedElem, this.conformsTo)) {
           throw new TypeCheckError(
             `${kind} element of type '${typeToString(elType)}' is not assignable to '${typeToString(expectedElem)}'.`,
             token
@@ -1460,7 +1700,7 @@ export class TypeChecker {
       if (!acc) {
         acc = elType;
       } else {
-        const merged = commonType(acc, elType, this.isSubclass, this.commonClassAncestor);
+        const merged = commonType(acc, elType, this.conformsTo, this.commonTraitAncestor);
         if (!merged) {
           throw new TypeCheckError(
             `Incompatible ${kind} element types: '${typeToString(acc)}' and '${typeToString(elType)}'.`,
@@ -1490,7 +1730,7 @@ export class TypeChecker {
     }
     for (let i = 0; i < args.length; i++) {
       const argType = this.checkExpr(args[i], expectedParams[i]);
-      if (!isAssignable(argType, expectedParams[i], this.isSubclass)) {
+      if (!isAssignable(argType, expectedParams[i], this.conformsTo)) {
         throw new TypeCheckError(
           `Argument ${i + 1} of '${label}': cannot assign '${typeToString(argType)}' to '${typeToString(expectedParams[i])}'.`,
           token
@@ -1540,12 +1780,17 @@ export class TypeChecker {
     const prevLoops = this.loopStack;
     const prevTryStack = this.tryCatchStack;
     const prevFinallyDepth = this.inFinallyDepth;
+    const prevMutating = this.inMutatingMethod;
+    const prevInitAssigned = this.initAssigned;
+
 
     this.scope = new Scope(prevScope);
     this.currentMethodName = prevMethodName ? "<closure>" : undefined;
     this.loopStack = [];
     this.tryCatchStack = [];
     this.inFinallyDepth = 0;
+    this.inMutatingMethod = false;
+    this.initAssigned = undefined;
 
     const fnCtx: FuncContext = {
       declaredReturn: targetReturn,
@@ -1578,20 +1823,27 @@ export class TypeChecker {
       this.tryCatchStack = prevTryStack;
       this.inFinallyDepth = prevFinallyDepth;
       this.currentMethodName = prevMethodName;
+      this.inMutatingMethod = prevMutating;
+      this.initAssigned = prevInitAssigned;
     }
 
     let resolvedThrows = declaredThrows;
     if (fnCtx.unhandledThrows.length > 0) {
       let combinedName: string | undefined =
-        declaredThrows?.kind === "Class" ? declaredThrows.name : undefined;
+        declaredThrows && (declaredThrows.kind === "Struct" || declaredThrows.kind === "Trait")
+          ? declaredThrows.name
+          : undefined;
       for (const u of fnCtx.unhandledThrows) {
-        if (u.type.kind === "Class") {
+        if (u.type.kind === "Struct" || u.type.kind === "Trait") {
           combinedName = combinedName
-            ? this.commonClassAncestor(combinedName, u.type.name)
+            ? this.commonTraitAncestor(combinedName, u.type.name)
             : u.type.name;
         }
       }
-      const lcaType: Type = { kind: "Class", name: combinedName ?? "Error" };
+      const lcaName = combinedName ?? "Error";
+      const lcaType: Type = this.structs.has(lcaName)
+        ? { kind: "Struct", name: lcaName }
+        : { kind: "Trait", name: lcaName };
       if (declaredThrows) {
         for (const u of fnCtx.unhandledThrows) {
           this.diagnostics.push(
@@ -1611,7 +1863,7 @@ export class TypeChecker {
       if (
         !(targetReturn.kind === "Primitive" && targetReturn.name === "Void" && !explicitReturn)
       ) {
-        if (!isAssignable(bodyType, targetReturn, this.isSubclass)) {
+        if (!isAssignable(bodyType, targetReturn, this.conformsTo)) {
           throw new TypeCheckError(
             `Lambda return type '${typeToString(bodyType)}' is not assignable to '${typeToString(targetReturn)}'.`,
             expr.token
@@ -1633,8 +1885,8 @@ export class TypeChecker {
           const merged = commonType(
             finalReturn,
             allReturns[i].type,
-            this.isSubclass,
-            this.commonClassAncestor
+            this.conformsTo,
+            this.commonTraitAncestor
           );
           if (!merged) {
             throw new TypeCheckError(
@@ -1702,7 +1954,7 @@ export class TypeChecker {
         );
       }
       for (let i = 0; i < expectedParams.length; i++) {
-        if (!isRepresentationSubtype(expectedParams[i], cbType.params[i], this.isSubclass)) {
+        if (!isRepresentationSubtype(expectedParams[i], cbType.params[i], this.conformsTo)) {
           throw new TypeCheckError(
             `Callback parameter ${i + 1} of '${prop}' expects '${typeToString(cbType.params[i])}', incompatible with '${typeToString(expectedParams[i])}'.`,
             expr.token
@@ -1713,7 +1965,7 @@ export class TypeChecker {
         expectedRet.kind !== "Any" &&
         !(expectedRet.kind === "Primitive" && expectedRet.name === "Void")
       ) {
-        if (!isRepresentationSubtype(cbType.returnType, expectedRet, this.isSubclass)) {
+        if (!isRepresentationSubtype(cbType.returnType, expectedRet, this.conformsTo)) {
           throw new TypeCheckError(
             `Callback for '${prop}' must return '${typeToString(expectedRet)}', got '${typeToString(cbType.returnType)}'.`,
             expr.token
@@ -1784,7 +2036,7 @@ export class TypeChecker {
         initType.kind === "Primitive" && initType.name === "None"
           ? expectedNonAny
           : unwrapOptional(expectedNonAny);
-      if (accTarget && isAssignable(initType, accTarget, this.isSubclass)) {
+      if (accTarget && isAssignable(initType, accTarget, this.conformsTo)) {
         accType = accTarget;
         this.recordCoercion(expr.args[0], initType, accType);
       }
@@ -1860,7 +2112,7 @@ export class TypeChecker {
   ): Type | undefined {
     if (expr.object.kind !== "Identifier") return undefined;
     const name = expr.object.name;
-    if (this.scope.lookup(name) || this.classes.has(name)) return undefined;
+    if (this.scope.lookup(name) || this.structs.has(name) || this.traits.has(name)) return undefined;
 
     if (name === "Map") {
       const target = unwrapOptional(expected);
@@ -2038,7 +2290,7 @@ export class TypeChecker {
           valTypes.push(v);
 
           if (expectedKey) {
-            if (!isAssignable(k, expectedKey, this.isSubclass)) {
+            if (!isAssignable(k, expectedKey, this.conformsTo)) {
               throw new TypeCheckError(
                 `Map key of type '${typeToString(k)}' is not assignable to '${typeToString(expectedKey)}'.`,
                 expr.token
@@ -2047,7 +2299,7 @@ export class TypeChecker {
           } else if (!keyType) {
             keyType = k;
           } else {
-            const mergedK = commonType(keyType, k, this.isSubclass, this.commonClassAncestor);
+            const mergedK = commonType(keyType, k, this.conformsTo, this.commonTraitAncestor);
             if (!mergedK) {
               throw new TypeCheckError(
                 `Incompatible Map key types: '${typeToString(keyType)}' and '${typeToString(k)}'.`,
@@ -2058,7 +2310,7 @@ export class TypeChecker {
           }
 
           if (expectedVal) {
-            if (!isAssignable(v, expectedVal, this.isSubclass)) {
+            if (!isAssignable(v, expectedVal, this.conformsTo)) {
               throw new TypeCheckError(
                 `Map value of type '${typeToString(v)}' is not assignable to '${typeToString(expectedVal)}'.`,
                 expr.token
@@ -2067,7 +2319,7 @@ export class TypeChecker {
           } else if (!valType) {
             valType = v;
           } else {
-            const mergedV = commonType(valType, v, this.isSubclass, this.commonClassAncestor);
+            const mergedV = commonType(valType, v, this.conformsTo, this.commonTraitAncestor);
             if (!mergedV) {
               throw new TypeCheckError(
                 `Incompatible Map value types: '${typeToString(valType)}' and '${typeToString(v)}'.`,
@@ -2090,8 +2342,7 @@ export class TypeChecker {
           this.probeResult = {
             kind: "identifier",
             symbols: this.snapshotVisibleSymbols(),
-            inClass: Boolean(this.currentClass),
-            hasSuper: Boolean(this.currentClass?.parent),
+            inStruct: Boolean(this.currentStruct),
             inMethod: Boolean(this.currentMethodName),
           };
           return Types.Any;
@@ -2141,8 +2392,8 @@ export class TypeChecker {
       }
 
       case "ThisExpr": {
-        if (!this.currentClass) {
-          throw new TypeCheckError("'this' can only be used inside a class method.", expr.token);
+        if (!this.currentStruct || this.inStaticMethod) {
+          throw new TypeCheckError("'this' can only be used inside an instance struct method.", expr.token);
         }
         if (this.initializingFieldOrder !== undefined) {
           throw new TypeCheckError(
@@ -2150,101 +2401,39 @@ export class TypeChecker {
             expr.token
           );
         }
-        this.recordHover(expr.token, "class", `this: ${this.currentClass.name}`, this.currentClass.doc);
-        return { kind: "Class", name: this.currentClass.name };
-      }
-
-      case "SuperAccess": {
-        if (this.completionProbe && expr.name.lexeme === this.completionProbe) {
-          if (this.currentClass?.parent) {
-            this.probeResult = {
-              kind: "super",
-              parentClass: this.currentClass.parent,
-              currentClass: this.currentClass.name,
-            };
-          }
-          return Types.Any;
-        }
-        if (!this.currentClass || !this.currentMethodName) {
-          throw new TypeCheckError("'super' can only be used inside a class method.", expr.token);
-        }
-        if (!this.currentClass.parent) {
-          throw new TypeCheckError(
-            `Class '${this.currentClass.name}' has no superclass.`,
-            expr.token
-          );
-        }
-        const prop = expr.name.lexeme;
-        if (prop === "init") {
-          throw new TypeCheckError("Use 'super.init(...)' as a call inside 'init'.", expr.name);
-        }
-        if (this.lookupInheritedField(this.currentClass.parent, prop)) {
-          throw new TypeCheckError(
-            `Cannot access field '${prop}' via 'super'; use 'this.${prop}' instead.`,
-            expr.name
-          );
-        }
-        const privField = this.lookupField(this.currentClass.parent, prop, true);
-        if (privField) {
-          throw new TypeCheckError(
-            `Cannot access private field '${prop}' of class '${privField.declaringClass}'.`,
-            expr.name
-          );
-        }
-        const methods = this.lookupInheritedMethods(this.currentClass.parent, prop);
-        if (methods.length === 0) {
-          const privMethods = this.lookupMethods(this.currentClass.parent, prop, true);
-          if (privMethods.length > 0) {
-            throw new TypeCheckError(
-              `Cannot access private method '${prop}' of class '${privMethods[0].declaringClass}'.`,
-              expr.name
-            );
-          }
-          throw new TypeCheckError(
-            `Superclass '${this.currentClass.parent}' has no method '${prop}'.`,
-            expr.name
-          );
-        }
-        const chosen = this.resolveContextualOverload(
-          methods,
-          expected,
-          `${this.currentClass.parent}.${prop}`,
-          expr.name
-        );
-        if (chosen.returnType === undefined) {
-          throw new TypeCheckError(
-            `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
-            expr.name
-          );
-        }
-        if (!chosen.hasParens && chosen.throwsType) {
-          this.recordThrownError(chosen.throwsType, expr.name);
-        }
-        this.resolvedNames.set(expr, chosen.mangledName);
-        this.recordHover(
-          expr.name,
-          "method",
-          this.formatOverloadSig(`${this.currentClass.parent}.${prop}`, chosen),
-          chosen.doc
-        );
-        return chosen.hasParens
-          ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, throwsType: chosen.throwsType, hasParens: true }
-          : chosen.returnType;
+        this.checkAllFieldsInitialized(expr.token, "use 'this'");
+        this.recordHover(expr.token, "struct", `this: ${this.currentStruct.name}`, this.currentStruct.doc);
+        return { kind: "Struct", name: this.currentStruct.name };
       }
 
       case "MemberAccess": {
+        if (
+          expr.object.kind === "Identifier" &&
+          !this.scope.lookup(expr.object.name) &&
+          this.structs.has(expr.object.name)
+        ) {
+          return this.resolveStaticMember(expr.object.name, expr, expected);
+        }
         if (this.initializingFieldOrder !== undefined && expr.object.kind === "ThisExpr") {
-          const clsType: Type = { kind: "Class", name: this.currentClass!.name };
-          this.exprTypes.set(expr.object, clsType);
+          const stType: Type = { kind: "Struct", name: this.currentStruct!.name };
+          this.exprTypes.set(expr.object, stType);
           const field = this.checkThisFieldInInit(expr.name);
-          this.resolvedNames.set(expr, field.runtimeName);
-          this.recordHover(
-            expr.name,
-            "field",
-            `${this.visPrefix(field.visibility)}${field.isConst ? "const" : "let"} ${this.currentClass!.name}.${expr.name.lexeme}: ${typeToString(field.type)}`,
-            field.doc
-          );
+          this.recordHover(expr.name, "field", `${this.visPrefix(field.getVisibility)}${field.isConst ? "const" : "let"} ${this.currentStruct!.name}.${expr.name.lexeme}: ${typeToString(field.type)}`, field.doc);
           return field.type;
+        }
+        if (this.initAssigned && expr.object.kind === "ThisExpr") {
+          const st = this.currentStruct!;
+          const prop = expr.name.lexeme;
+          this.exprTypes.set(expr.object, { kind: "Struct", name: st.name });
+          const field = st.fields.get(prop);
+          if (field) {
+            if (!this.initAssigned.has(prop) && field.type.kind !== "Optional") {
+              throw new TypeCheckError(`Field '${prop}' cannot be read before it is initialized in 'init'.`, expr.name);
+            }
+            return field.type;
+          }
+          this.checkAllFieldsInitialized(expr.name, `access '${prop}' on 'this'`);
+          return this.resolveMemberOnType({ kind: "Struct", name: st.name }, expr, expected);
         }
         const objType = this.checkExpr(expr.object);
         return this.resolveMemberOnType(objType, expr, expected);
@@ -2254,179 +2443,148 @@ export class TypeChecker {
         const builtCollection = this.checkCollectionConstructor(expr, expected);
         if (builtCollection) return builtCollection;
 
-        if (
-          expr.object.kind === "Identifier" &&
-          !this.scope.lookup(expr.object.name) &&
-          this.classes.has(expr.object.name)
-        ) {
-          const clsName = expr.object.name;
-          const initOverloads = this.lookupInitOverloads(clsName);
-          const clsInfo = this.classes.get(clsName)!;
-          if (this.initStack.length > 0) {
-            this.recordHoistedRef(`class:${clsName}`, clsName, this.initStack[0].scope, expr.object.token);
+        // Struct constructor call
+        if (expr.object.kind === "Identifier" && !this.scope.lookup(expr.object.name)) {
+          if (this.traits.has(expr.object.name)) {
+            throw new TypeCheckError(
+              `Cannot instantiate trait '${expr.object.name}' directly.`,
+              expr.object.token
+            );
           }
-          if (initOverloads.length === 0) {
-            this.checkCallArgs(expr.args, [], clsName, expr.token);
-            this.resolvedNames.set(expr, "");
-            this.recordHover(expr.object.token, "class", `class ${clsName}()`, clsInfo.doc);
-          } else {
-            const chosen = this.resolveOverload(initOverloads, expr.args, clsName, expr.token);
-            this.assertMemberAccessible(
-              chosen.visibility,
-              chosen.declaringClass,
-              clsName,
-              "constructor",
-              "init",
-              expr.token);
-            if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
-            this.resolvedNames.set(expr, chosen.mangledName);
-            this.recordHover(expr.object.token, "class", this.formatOverloadSig(clsName, chosen, "class "), chosen.doc ?? clsInfo.doc);
+          if (this.structs.has(expr.object.name)) {
+            const stName = expr.object.name;
+            const stInfo = this.structs.get(stName)!;
+            const initOverloads = stInfo.methods.get("init") ?? [];
+            if (this.initStack.length > 0) {
+              this.recordHoistedRef(`struct:${stName}`, stName, this.initStack[0].scope, expr.object.token);
+            }
+            if (initOverloads.length === 0) {
+              this.checkCallArgs(expr.args, [], stName, expr.token);
+              this.resolvedNames.set(expr, "");
+              this.recordHover(expr.object.token, "struct", `struct ${stName}()`, stInfo.doc);
+            } else {
+              const chosen = this.resolveOverload(initOverloads, expr.args, stName, expr.token);
+              this.assertMemberAccessible(chosen.visibility, stName, "constructor", "init", expr.token);
+              if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
+              this.resolvedNames.set(expr, chosen.mangledName);
+              this.recordHover(expr.object.token, "struct", this.formatOverloadSig(stName, chosen, "struct "), chosen.doc ?? stInfo.doc);
+            }
+            return { kind: "Struct", name: stName };
           }
-          return { kind: "Class", name: clsName };
         }
 
+        // Overloaded free function call
         if (expr.object.kind === "Identifier") {
           const found = this.scope.lookupWithOwner(expr.object.name);
           if (found?.entry.overloads) {
             const { entry, owner } = found;
-            if (entry?.overloads) {
-              const callable = entry.overloads.filter((o) => o.hasParens);
-              if (callable.length > 0) {
-                const chosen = this.resolveOverload(callable, expr.args, expr.object.name, expr.token);
-                if (chosen.returnType === undefined) {
-                  throw new TypeCheckError(
-                    `Function '${expr.object.name}' is referenced before its return type is inferred; add an explicit return type.`,
-                    expr.object.token
-                  );
-                }
-                if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
-                this.resolvedNames.set(expr.object, chosen.mangledName);
-                this.recordHover(expr.object.token, "function", this.formatOverloadSig(expr.object.name, chosen), chosen.doc);
-                this.recordHoistedRef(`fn:${chosen.mangledName}`, expr.object.name, owner, expr.object.token);
-                return chosen.returnType;
+            const callable = entry.overloads!.filter((o) => o.hasParens);
+            if (callable.length > 0) {
+              const chosen = this.resolveOverload(callable, expr.args, expr.object.name, expr.token);
+              if (chosen.returnType === undefined) {
+                throw new TypeCheckError(
+                  `Function '${expr.object.name}' is referenced before its return type is inferred; add an explicit return type.`,
+                  expr.object.token
+                );
               }
+              if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
+              this.resolvedNames.set(expr.object, chosen.mangledName);
+              this.recordHover(expr.object.token, "function", this.formatOverloadSig(expr.object.name, chosen), chosen.doc);
+              this.recordHoistedRef(`fn:${chosen.mangledName}`, expr.object.name, owner, expr.object.token);
+              return chosen.returnType;
             }
           }
         }
 
         if (expr.object.kind === "MemberAccess") {
+          // Static method call
+          if (
+            expr.object.object.kind === "Identifier" &&
+            !this.scope.lookup(expr.object.object.name) &&
+            this.structs.has(expr.object.object.name)
+          ) {
+            return this.resolveStaticMethodCall(expr.object.object.name, expr);
+          }
+
+          // Calling a function-typed field inside a field initializer
           if (this.initializingFieldOrder !== undefined && expr.object.object.kind === "ThisExpr") {
             const field = this.checkThisFieldInInit(expr.object.name);
-            this.exprTypes.set(expr.object.object, { kind: "Class", name: this.currentClass!.name });
-            this.resolvedNames.set(expr.object, field.runtimeName);
+            this.exprTypes.set(expr.object.object, { kind: "Struct", name: this.currentStruct!.name });
             if (field.type.kind !== "Function") {
-              throw new TypeCheckError(
-                `Cannot call value of non-function type '${typeToString(field.type)}'.`,
-                expr.token
-              );
+              throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(field.type)}'.`, expr.token);
             }
             if (field.type.throwsType) this.recordThrownError(field.type.throwsType, expr.token);
             this.checkCallArgs(expr.args, field.type.params, expr.object.name.lexeme, expr.token);
             return field.type.returnType;
           }
+
+          // Calling a function-typed field or method on `this` inside `init`
+          if (this.initAssigned && expr.object.object.kind === "ThisExpr") {
+            const st = this.currentStruct!;
+            const prop = expr.object.name.lexeme;
+            const field = st.fields.get(prop);
+            if (field) {
+              this.exprTypes.set(expr.object.object, { kind: "Struct", name: st.name });
+              if (!this.initAssigned.has(prop) && field.type.kind !== "Optional") {
+                throw new TypeCheckError(`Field '${prop}' cannot be read before it is initialized in 'init'.`, expr.object.name);
+              }
+              if (field.type.kind !== "Function") {
+                throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(field.type)}'.`, expr.token);
+              }
+              if (field.type.throwsType) this.recordThrownError(field.type.throwsType, expr.token);
+              this.checkCallArgs(expr.args, field.type.params, prop, expr.token);
+              return field.type.returnType;
+            }
+            this.checkAllFieldsInitialized(expr.object.name, `call method '${prop}' on 'this'`);
+          }
+
           const objType = this.checkExpr(expr.object.object);
           const prop = expr.object.name.lexeme;
           const hoResult = this.checkHigherOrderMethodCall(objType, expr, expected);
           if (hoResult) return hoResult;
-          if (objType.kind === "Class" && !this.lookupField(objType.name, prop)) {
-            const methods = this.lookupMethods(objType.name, prop);
-            const callable = methods.filter((m) => m.hasParens);
+
+          if (objType.kind === "Struct") {
+            const st = this.structs.get(objType.name)!;
+            if (!st.fields.has(prop)) {
+              const callable = (st.methods.get(prop) ?? []).filter((m) => m.hasParens);
+              if (callable.length > 0) {
+                const chosen = this.resolveOverload(callable, expr.args, `${objType.name}.${prop}`, expr.token);
+                this.assertMemberAccessible(chosen.visibility, st.name, "method", prop, expr.object.name);
+                if (chosen.isMutating) {
+                  this.checkMutableTarget(expr.object.object, `call mutating method '${prop}' on`, expr.object.name);
+                }
+                if (chosen.returnType === undefined) {
+                  throw new TypeCheckError(
+                    `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
+                    expr.object.name
+                  );
+                }
+                if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
+                this.resolvedNames.set(expr.object, chosen.mangledName);
+                this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
+                return chosen.returnType;
+              }
+            }
+          } else if (objType.kind === "Trait") {
+            const callable = this.lookupTraitMethods(objType.name, prop).filter((m) => m.hasParens);
             if (callable.length > 0) {
-              const chosen = this.resolveOverload(
-                callable,
-                expr.args,
-                `${objType.name}.${prop}`,
-                expr.token
-              );
-              this.assertMemberAccessible(
-                chosen.visibility,
-                chosen.declaringClass,
-                objType.name,
-                "method",
-                prop,
-                expr.object.name
-              );
-              if (chosen.returnType === undefined) {
-                throw new TypeCheckError(
-                  `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
-                  expr.object.name
-                );
+              const chosen = this.resolveOverload(callable, expr.args, `${objType.name}.${prop}`, expr.token);
+              if (chosen.isMutating) {
+                this.checkMutableTarget(expr.object.object, `call mutating method '${prop}' on`, expr.object.name);
               }
               if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
               this.resolvedNames.set(expr.object, chosen.mangledName);
               this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
-              return chosen.returnType;
+              return chosen.returnType!;
             }
           }
+
           const callee = this.resolveMemberOnType(objType, expr.object);
           if (callee.kind !== "Function") {
             throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(callee)}'.`, expr.token);
           }
           if (callee.throwsType) this.recordThrownError(callee.throwsType, expr.token);
           this.checkCallArgs(expr.args, callee.params, prop, expr.token);
-          return callee.returnType;
-        }
-
-        if (expr.object.kind === "SuperAccess") {
-          if (!this.currentClass || !this.currentMethodName) {
-            throw new TypeCheckError("'super' can only be used inside a class method.", expr.object.token);
-          }
-          if (!this.currentClass.parent) {
-            throw new TypeCheckError(
-              `Class '${this.currentClass.name}' has no superclass.`,
-              expr.object.token
-            );
-          }
-          const prop = expr.object.name.lexeme;
-          if (prop === "init" && this.currentMethodName !== "init") {
-            throw new TypeCheckError("'super.init(...)' can only be called inside 'init'.", expr.object.name);
-          }
-          if (this.lookupInheritedField(this.currentClass.parent, prop)) {
-            throw new TypeCheckError(
-              `Cannot access field '${prop}' via 'super'; use 'this.${prop}' instead.`,
-              expr.object.name
-            );
-          }
-          const privField = this.lookupField(this.currentClass.parent, prop, true);
-          if (privField) {
-            throw new TypeCheckError(
-              `Cannot access private field '${prop}' of class '${privField.declaringClass}'.`,
-              expr.object.name
-            );
-          }
-          const methods =
-            prop === "init"
-              ? this.lookupInitOverloads(this.currentClass.parent)
-              : this.lookupInheritedMethods(this.currentClass.parent, prop);
-          const callable = methods.filter((m) => m.hasParens);
-          if (callable.length > 0) {
-            const chosen = this.resolveOverload(callable, expr.args, `super.${prop}`, expr.token);
-            this.assertMemberAccessible(
-              chosen.visibility,
-              chosen.declaringClass,
-              this.currentClass.parent,
-              prop === "init" ? "constructor" : "method",
-              prop,
-              expr.object.name,
-              true
-            );
-            if (chosen.returnType === undefined) {
-              throw new TypeCheckError(
-                `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
-                expr.object.name
-              );
-            }
-            if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
-            this.resolvedNames.set(expr.object, chosen.mangledName);
-            this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${this.currentClass.parent}.${prop}`, chosen), chosen.doc);
-            return chosen.returnType;
-          }
-          const callee = this.checkExpr(expr.object);
-          if (callee.kind !== "Function") {
-            throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(callee)}'.`, expr.token);
-          }
-          if (callee.throwsType) this.recordThrownError(callee.throwsType, expr.token);
-          this.checkCallArgs(expr.args, callee.params, `super.${prop}`, expr.token);
           return callee.returnType;
         }
 
@@ -2455,7 +2613,7 @@ export class TypeChecker {
           }
           this.recordVarRead(expr.target.name, owner);
           const valueType = this.checkExpr(expr.value, entry.type);
-          if (!isAssignable(valueType, entry.type, this.isSubclass)) {
+          if (!isAssignable(valueType, entry.type, this.conformsTo)) {
             throw new TypeCheckError(
               `Cannot assign '${typeToString(valueType)}' to '${typeToString(entry.type)}'.`,
               expr.token
@@ -2474,7 +2632,7 @@ export class TypeChecker {
           this.checkMutableTarget(expr.target.object, "mutate", expr.token);
           const slotType = this.checkExpr(expr.target);
           const valueType = this.checkExpr(expr.value, slotType);
-          if (!isAssignable(valueType, slotType, this.isSubclass)) {
+          if (!isAssignable(valueType, slotType, this.conformsTo)) {
             throw new TypeCheckError(
               `Cannot assign '${typeToString(valueType)}' to '${typeToString(slotType)}'.`,
               expr.token
@@ -2486,47 +2644,95 @@ export class TypeChecker {
 
         if (expr.target.kind === "MemberAccess") {
           const prop = expr.target.name.lexeme;
-          let objName: string;
+
+          // Static field assignment
+          if (
+            expr.target.object.kind === "Identifier" &&
+            !this.scope.lookup(expr.target.object.name) &&
+            this.structs.has(expr.target.object.name)
+          ) {
+            const st = this.structs.get(expr.target.object.name)!;
+            const field = st.staticFields.get(prop);
+            if (!field) {
+              throw new TypeCheckError(`Struct '${st.name}' has no static field '${prop}'.`, expr.target.name);
+            }
+            this.assertMemberAccessible(field.setVisibility, st.name, "field", prop, expr.target.name, "modify");
+            if (field.isConst) {
+              throw new TypeCheckError(`Cannot reassign static constant field '${st.name}.${prop}'.`, expr.token);
+            }
+            const valueType = this.checkExpr(expr.value, field.type);
+            if (!isAssignable(valueType, field.type, this.conformsTo)) {
+              throw new TypeCheckError(`Cannot assign '${typeToString(valueType)}' to '${typeToString(field.type)}'.`, expr.token);
+            }
+            this.recordCoercion(expr.value, valueType, field.type);
+            this.exprTypes.set(expr.target, field.type);
+            return field.type;
+          }
+
+          // Inside `init(...)`: allows initializing uninitialized `const` and `let` fields
+          if (this.initAssigned && expr.target.object.kind === "ThisExpr") {
+            const st = this.currentStruct!;
+            this.exprTypes.set(expr.target.object, { kind: "Struct", name: st.name });
+            const field = st.fields.get(prop);
+            if (!field) {
+              throw new TypeCheckError(`Struct '${st.name}' has no field '${prop}'.`, expr.target.name);
+            }
+            if (field.isConst && this.initAssigned.has(prop)) {
+              throw new TypeCheckError(`Cannot reassign constant field '${prop}'.`, expr.token);
+            }
+            // Check RHS *before* marking `prop` initialized so `this.x = this.x;` is caught
+            const valueType = this.checkExpr(expr.value, field.type);
+            if (!isAssignable(valueType, field.type, this.conformsTo)) {
+              throw new TypeCheckError(`Cannot assign '${typeToString(valueType)}' to '${typeToString(field.type)}'.`, expr.token);
+            }
+            this.recordCoercion(expr.value, valueType, field.type);
+            this.initAssigned.add(prop);
+            this.exprTypes.set(expr.target, field.type);
+            this.recordHover(
+              expr.target.name,
+              "field",
+              `${this.visPrefix(field.getVisibility)}${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`,
+              field.doc
+            );
+            return field.type;
+          }
+
+          let stName: string;
           let field: FieldInfo | undefined;
 
           if (this.initializingFieldOrder !== undefined && expr.target.object.kind === "ThisExpr") {
-            objName = this.currentClass!.name;
-            this.exprTypes.set(expr.target.object, { kind: "Class", name: objName });
+            stName = this.currentStruct!.name;
+            this.exprTypes.set(expr.target.object, { kind: "Struct", name: stName });
             field = this.checkThisFieldInInit(expr.target.name);
           } else {
             const objType = this.checkExpr(expr.target.object);
-            if (objType.kind !== "Class") {
-              throw new TypeCheckError(`Cannot assign to property of non-class type '${typeToString(objType)}'.`, expr.token);
+            if (objType.kind !== "Struct") {
+              throw new TypeCheckError(`Cannot assign to property of non-struct type '${typeToString(objType)}'.`, expr.token);
             }
-            objName = objType.name;
-            field = this.lookupField(objName, prop);
+            this.checkMutableTarget(expr.target.object, "assign to field of", expr.token);
+            stName = objType.name;
+            field = this.structs.get(stName)?.fields.get(prop);
           }
 
           if (!field) {
-            const priv = this.lookupField(objName, prop, true);
-            if (priv) {
-              throw new TypeCheckError(
-                `Cannot access private field '${prop}' of class '${priv.declaringClass}'.`,
-                expr.target.name
-              );
-            }
-            throw new TypeCheckError(`Class '${objName}' has no mutable field '${prop}'.`, expr.target.name);
+            throw new TypeCheckError(`Struct '${stName}' has no mutable field '${prop}'.`, expr.target.name);
           }
-          this.assertMemberAccessible(field.visibility, field.declaringClass, objName, "field", prop, expr.target.name);
+          this.assertMemberAccessible(field.setVisibility, stName, "field", prop, expr.target.name, "modify");
           if (field.isConst) {
             throw new TypeCheckError(`Cannot reassign constant field '${prop}'.`, expr.token);
           }
           this.exprTypes.set(expr.target, field.type);
-          this.resolvedNames.set(expr.target, field.runtimeName);
           const valueType = this.checkExpr(expr.value, field.type);
-          if (!isAssignable(valueType, field.type, this.isSubclass)) {
-            throw new TypeCheckError(
-              `Cannot assign '${typeToString(valueType)}' to '${typeToString(field.type)}'.`,
-              expr.token
-            );
+          if (!isAssignable(valueType, field.type, this.conformsTo)) {
+            throw new TypeCheckError(`Cannot assign '${typeToString(valueType)}' to '${typeToString(field.type)}'.`, expr.token);
           }
           this.recordCoercion(expr.value, valueType, field.type);
-          this.recordHover(expr.target.name, "field", `let ${objName}.${prop}: ${typeToString(field.type)}`, field.doc);
+          this.recordHover(
+            expr.target.name,
+            "field",
+            `${this.visPrefix(field.getVisibility)}let ${stName}.${prop}: ${typeToString(field.type)}`,
+            field.doc
+          );
           return field.type;
         }
         throw new TypeCheckError(`Assignment to '${expr.target.kind}' is not implemented yet.`, expr.token);
@@ -2536,7 +2742,7 @@ export class TypeChecker {
         const targetType = this.checkAssignTarget(expr.target, expr.token);
         const valueType = this.checkExpr(expr.value);
         const resultType = this.checkBinary(expr.operator, targetType, valueType);
-        if (!isAssignable(resultType, targetType, this.isSubclass)) {
+        if (!isAssignable(resultType, targetType, this.conformsTo)) {
           throw new TypeCheckError(
             `Cannot assign result of '${expr.token.lexeme}' ('${typeToString(resultType)}') back to '${typeToString(targetType)}'.`,
             expr.token
@@ -2552,6 +2758,41 @@ export class TypeChecker {
             `Operator '${expr.operator.lexeme}' cannot be applied to '${typeToString(targetType)}'.`,
             expr.operator
           );
+        }
+        return targetType;
+      }
+
+      case "WithExpr": {
+        const targetType = this.checkExpr(expr.target, expected);
+        if (targetType.kind !== "Struct") {
+          throw new TypeCheckError(
+            `'with' can only be used on struct values, got '${typeToString(targetType)}'.`,
+            expr.token
+          );
+        }
+        const st = this.structs.get(targetType.name)!;
+        const seen = new Set<string>();
+        for (const upd of expr.updates) {
+          const prop = upd.name.lexeme;
+          if (seen.has(prop)) {
+            throw new TypeCheckError(`Duplicate field '${prop}' in 'with' expression.`, upd.name);
+          }
+          seen.add(prop);
+          const field = st.fields.get(prop);
+          if (!field) {
+            throw new TypeCheckError(`Struct '${st.name}' has no field '${prop}'.`, upd.name);
+          }
+          // Respect write visibility, while intentionally allowing `const` fields
+          this.assertMemberAccessible(field.setVisibility, st.name, "field", prop, upd.name);
+          const valType = this.checkExpr(upd.value, field.type);
+          if (!isAssignable(valType, field.type, this.conformsTo)) {
+            throw new TypeCheckError(
+              `Cannot assign '${typeToString(valType)}' to field '${prop}' of type '${typeToString(field.type)}'.`,
+              upd.name
+            );
+          }
+          this.recordCoercion(upd.value, valType, field.type);
+          this.recordHover(upd.name, "field", `${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`, field.doc);
         }
         return targetType;
       }
@@ -2590,7 +2831,7 @@ export class TypeChecker {
             break;
           case TokenType.BANG:
           case TokenType.NOT:
-            if (isAssignable(operand, Types.Boolean, this.isSubclass)) return Types.Boolean;
+            if (isAssignable(operand, Types.Boolean, this.conformsTo)) return Types.Boolean;
             break;
           case TokenType.TILDE:
             if (isInteger(operand)) return operand;
@@ -2625,7 +2866,7 @@ export class TypeChecker {
         }
 
         if (objType.kind === "Map") {
-          if (idxTypes.length !== 1 || !isAssignable(idxTypes[0], objType.key, this.isSubclass)) {
+          if (idxTypes.length !== 1 || !isAssignable(idxTypes[0], objType.key, this.conformsTo)) {
             throw new TypeCheckError(
               `Map key must be assignable to '${typeToString(objType.key)}'.`,
               expr.token
@@ -2734,23 +2975,31 @@ export class TypeChecker {
 
       case "If": {
         const condType = this.checkExpr(expr.condition, Types.Boolean);
-        if (!isAssignable(condType, Types.Boolean, this.isSubclass)) {
-          throw new TypeCheckError(
-            `Condition of 'if' must be Boolean, got '${typeToString(condType)}'.`,
-            expr.token
-          );
+        if (!isAssignable(condType, Types.Boolean, this.conformsTo)) {
+          throw new TypeCheckError(`Condition of 'if' must be Boolean, got '${typeToString(condType)}'.`, expr.token);
         }
-
+        const beforeInit = this.initAssigned ? new Set(this.initAssigned) : undefined;
         const successType = this.checkExpr(expr.success, expected);
-        if (!expr.fail) return Types.Void;
-
+        if (!expr.fail) {
+          if (beforeInit) this.initAssigned = beforeInit;
+          return Types.Void;
+        }
+        const afterSuccess = this.initAssigned ? new Set(this.initAssigned) : undefined;
+        if (beforeInit) this.initAssigned = new Set(beforeInit);
         const failType = this.checkExpr(expr.fail, expected ?? successType);
-        const merged = commonType(successType, failType, this.isSubclass, this.commonClassAncestor);
+        if (afterSuccess && this.initAssigned) {
+          const sNever = successType.kind === "Primitive" && successType.name === "Never";
+          const fNever = failType.kind === "Primitive" && failType.name === "Never";
+          if (sNever && !fNever) {
+          } else if (fNever && !sNever) {
+            this.initAssigned = afterSuccess;
+          } else {
+            this.initAssigned = new Set([...afterSuccess].filter((k) => this.initAssigned!.has(k)));
+          }
+        }
+        const merged = commonType(successType, failType, this.conformsTo, this.commonTraitAncestor);
         if (!merged) {
-          throw new TypeCheckError(
-            `Incompatible 'if' branch types: '${typeToString(successType)}' vs '${typeToString(failType)}'.`,
-            expr.token
-          );
+          throw new TypeCheckError(`Incompatible 'if' branch types: '${typeToString(successType)}' vs '${typeToString(failType)}'.`, expr.token);
         }
         this.recordCoercion(expr.success, successType, merged);
         this.recordCoercion(expr.fail, failType, merged);
@@ -2759,7 +3008,7 @@ export class TypeChecker {
 
       case "While": {
         const condType = this.checkExpr(expr.condition, Types.Boolean);
-        if (!isAssignable(condType, Types.Boolean, this.isSubclass)) {
+        if (!isAssignable(condType, Types.Boolean, this.conformsTo)) {
           throw new TypeCheckError(
             `Condition of 'while' must be Boolean, got '${typeToString(condType)}'.`,
             expr.token
@@ -2826,7 +3075,7 @@ export class TypeChecker {
             }
 
             const patType = this.checkExpr(pat, subjectType);
-            if (!isAssignable(patType, subjectType, this.isSubclass)) {
+            if (!isAssignable(patType, subjectType, this.conformsTo)) {
               throw new TypeCheckError(
                 `Pattern of type '${typeToString(patType)}' cannot match value of type '${typeToString(subjectType)}'.`,
                 expr.token
@@ -2839,7 +3088,7 @@ export class TypeChecker {
           if (!resultType) {
             resultType = armType;
           } else {
-            const merged = commonType(resultType, armType, this.isSubclass, this.commonClassAncestor);
+            const merged = commonType(resultType, armType, this.conformsTo, this.commonTraitAncestor);
             if (!merged) {
               throw new TypeCheckError(
                 `Incompatible 'match' arm types: '${typeToString(resultType)}' and '${typeToString(armType)}'.`,
@@ -2878,7 +3127,7 @@ export class TypeChecker {
         for (const arm of expr.catches) {
           const errType: Type = arm.errorType
             ? this.resolveErrorType(arm.errorType)
-            : { kind: "Class", name: "Error" };
+            : { kind: "Trait", name: "Error" };
 
           if (catchErrorTypes.some((prev) => this.isErrorCovered(errType, prev))) {
             throw new TypeCheckError(
@@ -2923,7 +3172,7 @@ export class TypeChecker {
           }
 
           branchResults.push({ expr: arm.body, type: armType });
-          const next = commonType(merged, armType, this.isSubclass, this.commonClassAncestor);
+          const next = commonType(merged, armType, this.conformsTo, this.commonTraitAncestor);
           if (!next) {
             throw new TypeCheckError(
               `Incompatible 'try' / 'catch' branch types: '${typeToString(merged)}' and '${typeToString(armType)}'.`,
@@ -3054,21 +3303,28 @@ export class TypeChecker {
           base = Types.Void;
           break;
 
-        case TokenType.IDENT:
+        case TokenType.IDENT: {
           if (this.completionProbe && node.name.lexeme === this.completionProbe) {
             this.probeResult = { kind: "type", allowVoid };
             return Types.Any;
           }
-          if (!this.classes.has(node.name.lexeme)) throw new TypeCheckError(`Unknown type '${node.name.lexeme}'.`, node.name);
-          const cls = this.classes.get(node.name.lexeme)!;
-          this.recordHover(
-            node.name,
-            "class",
-            `class ${cls.name}${cls.parent ? ` inherits ${cls.parent}` : ""}`,
-            cls.doc
-          );
-          base = { kind: "Class", name: node.name.lexeme };
-          break;
+          const typeName = node.name.lexeme;
+          const st = this.structs.get(typeName);
+          if (st) {
+            const trStr = st.directTraits.length > 0 ? ` : ${st.directTraits.join(", ")}` : "";
+            this.recordHover(node.name, "struct", `struct ${st.name}${trStr}`, st.doc);
+            base = { kind: "Struct", name: typeName };
+            break;
+          }
+          const tr = this.traits.get(typeName);
+          if (tr) {
+            const pStr = tr.parents.length > 0 ? ` : ${tr.parents.join(", ")}` : "";
+            this.recordHover(node.name, "trait", `trait ${tr.name}${pStr}`, tr.doc);
+            base = { kind: "Trait", name: typeName };
+            break;
+          }
+          throw new TypeCheckError(`Unknown type '${typeName}'.`, node.name);
+        }
 
         default:
           throw new TypeCheckError(`Unknown type '${node.name.lexeme}'.`, node.name);
@@ -3098,7 +3354,7 @@ export class TypeChecker {
 
     let merged = loop.breaks[0].type;
     for (let i = 1; i < loop.breaks.length; i++) {
-      const next = commonType(merged, loop.breaks[i].type, this.isSubclass, this.commonClassAncestor);
+      const next = commonType(merged, loop.breaks[i].type, this.conformsTo, this.commonTraitAncestor);
       if (!next) {
         throw new TypeCheckError(
           `Incompatible 'break' value types in loop: '${typeToString(merged)}' and '${typeToString(loop.breaks[i].type)}'.`,
@@ -3163,51 +3419,8 @@ export class TypeChecker {
     );
   }
 
-  private isSubclass = (sub: string, sup: string): boolean => {
-    let curr = this.classes.get(sub)?.parent;
-    while (curr) {
-      if (curr === sup) return true;
-      curr = this.classes.get(curr)?.parent;
-    }
-    return false;
-  };
-
-  private lookupField(
-    className: string,
-    fieldName: string,
-    includeForeignPrivate = false
-  ): FieldInfo | undefined {
-    let curr: string | undefined = className;
-    while (curr) {
-      const cls = this.classes.get(curr);
-      const field = cls?.fields.get(fieldName);
-      if (field) {
-        if (
-          includeForeignPrivate ||
-          field.visibility !== "private" ||
-          this.currentClass?.name === curr
-        ) {
-          return field;
-        }
-      }
-      curr = cls?.parent;
-    }
-    return undefined;
-  }
-
-  private lookupInheritedField(parentName: string, fieldName: string): FieldInfo | undefined {
-    let curr: string | undefined = parentName;
-    while (curr) {
-      const cls = this.classes.get(curr);
-      const field = cls?.fields.get(fieldName);
-      if (field && field.visibility !== "private") return field;
-      curr = cls?.parent;
-    }
-    return undefined;
-  }
-
   private isAtLeastAsSpecific(a: FuncOverload, b: FuncOverload): boolean {
-    return a.params.every((p, i) => isAssignable(p, b.params[i], this.isSubclass));
+    return a.params.every((p, i) => isAssignable(p, b.params[i], this.conformsTo));
   }
 
   private resolveOverload<T extends FuncOverload>(
@@ -3242,7 +3455,7 @@ export class TypeChecker {
     });
 
     const viable = arityMatches.filter((c) =>
-      argTypes.every((argT, i) => isAssignable(argT, c.params[i], this.isSubclass))
+      argTypes.every((argT, i) => isAssignable(argT, c.params[i], this.conformsTo))
     );
 
     if (viable.length === 0) {
@@ -3302,8 +3515,8 @@ export class TypeChecker {
           c.hasParens &&
           paramsEqual(c.params, target.params) &&
           c.returnType !== undefined &&
-          isAssignable(c.returnType, target.returnType, this.isSubclass) &&
-          isThrowsCompatible(c.throwsType, target.throwsType, this.isSubclass)
+          isAssignable(c.returnType, target.returnType, this.conformsTo) &&
+          isThrowsCompatible(c.throwsType, target.throwsType, this.conformsTo)
       );
       if (exact.length === 1) return exact[0];
     }
@@ -3314,63 +3527,79 @@ export class TypeChecker {
     );
   }
 
-  private lookupMethods(
-    className: string,
-    methodName: string,
-    includeForeignPrivate = false
-  ): MethodInfo[] {
+  private lookupTraitMethods(traitName: string, methodName: string): MethodInfo[] {
+    const tr = this.traits.get(traitName);
+    if (!tr) return [];
     const collected: MethodInfo[] = [];
-    let curr: string | undefined = className;
-    while (curr) {
-      const cls = this.classes.get(curr);
-      const list = cls?.methods.get(methodName);
-      if (list) {
-        for (const m of list) {
-          if (
-            !includeForeignPrivate &&
-            m.visibility === "private" &&
-            this.currentClass?.name !== curr
-          ) {
-            continue;
-          }
-          if (!collected.some((existing) => paramsEqual(existing.params, m.params))) {
-            collected.push(m);
-          }
-        }
+    for (const name of [traitName, ...tr.allParents]) {
+      const list = this.traits.get(name)?.methods.get(methodName);
+      if (!list) continue;
+      for (const m of list) {
+        if (!collected.some((e) => paramsEqual(e.params, m.params))) collected.push(m);
       }
-      curr = cls?.parent;
     }
     return collected;
   }
 
-  private lookupInheritedMethods(parentName: string, methodName: string): MethodInfo[] {
-    const collected: MethodInfo[] = [];
-    let curr: string | undefined = parentName;
-    while (curr) {
-      const cls = this.classes.get(curr);
-      const list = cls?.methods.get(methodName);
-      if (list) {
-        for (const m of list) {
-          if (m.visibility === "private") continue;
-          if (!collected.some((existing) => paramsEqual(existing.params, m.params))) {
-            collected.push(m);
-          }
-        }
-      }
-      curr = cls?.parent;
+  private resolveStaticMember(
+    structName: string,
+    expr: Extract<Expr, { kind: "MemberAccess" }>,
+    expected?: Type
+  ): Type {
+    const prop = expr.name.lexeme;
+    if (this.completionProbe && prop === this.completionProbe) {
+      this.probeResult = { kind: "static", structName, currentStruct: this.currentStruct?.name };
+      return Types.Any;
     }
-    return collected;
+    const st = this.structs.get(structName)!;
+    const field = st.staticFields.get(prop);
+    if (field) {
+      this.assertMemberAccessible(field.getVisibility, st.name, "field", prop, expr.name);
+      this.recordHover(expr.name, "field", `${this.visPrefix(field.getVisibility)}static ${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`, field.doc);
+      return field.type;
+    }
+    const methods = st.staticMethods.get(prop) ?? [];
+    if (methods.length > 0) {
+      const chosen = this.resolveContextualOverload(methods, expected, `${st.name}.${prop}`, expr.name);
+      this.assertMemberAccessible(chosen.visibility, st.name, "method", prop, expr.name);
+      if (chosen.returnType === undefined) {
+        throw new TypeCheckError(`Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`, expr.name);
+      }
+      if (!chosen.hasParens && chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.name);
+      this.resolvedNames.set(expr, chosen.mangledName);
+      return chosen.hasParens
+        ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, throwsType: chosen.throwsType, hasParens: true }
+        : chosen.returnType;
+    }
+    throw new TypeCheckError(`Struct '${structName}' has no static field or method '${prop}'.`, expr.name);
   }
 
-  private lookupInitOverloads(className: string): MethodInfo[] {
-    let curr: string | undefined = className;
-    while (curr) {
-      const cls = this.classes.get(curr);
-      const inits = cls?.methods.get("init");
-      if (inits && inits.length > 0) return inits;
-      curr = cls?.parent;
+  private resolveStaticMethodCall(
+    structName: string,
+    expr: Extract<Expr, { kind: "FunctionCall" }>
+  ): Type {
+    const member = expr.object as Extract<Expr, { kind: "MemberAccess" }>;
+    const prop = member.name.lexeme;
+    const st = this.structs.get(structName)!;
+    const methods = (st.staticMethods.get(prop) ?? []).filter((m) => m.hasParens);
+    if (methods.length > 0) {
+      const chosen = this.resolveOverload(methods, expr.args, `${structName}.${prop}`, expr.token);
+      this.assertMemberAccessible(chosen.visibility, st.name, "method", prop, member.name);
+      if (chosen.returnType === undefined) {
+        throw new TypeCheckError(`Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`, member.name);
+      }
+      if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
+      this.resolvedNames.set(member, chosen.mangledName);
+      this.recordHover(member.name, "method", this.formatOverloadSig(`${structName}.${prop}`, chosen, "static func "), chosen.doc);
+      return chosen.returnType;
     }
-    return [];
+    const callee = this.resolveStaticMember(structName, member);
+    if (callee.kind !== "Function") {
+      throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(callee)}'.`, expr.token);
+    }
+    if (callee.throwsType) this.recordThrownError(callee.throwsType, expr.token);
+    this.checkCallArgs(expr.args, callee.params, `${structName}.${prop}`, expr.token);
+    return callee.returnType;
   }
 
   private resolveMemberOnType(
@@ -3380,23 +3609,34 @@ export class TypeChecker {
   ): Type {
     const prop = expr.name.lexeme;
     if (this.completionProbe && prop === this.completionProbe) {
-      this.probeResult = { kind: "member", objType, currentClass: this.currentClass?.name };
+      this.probeResult = { kind: "member", objType, currentStruct: this.currentStruct?.name };
       return Types.Any;
     }
 
-    if (objType.kind === "Class") {
-      const field = this.lookupField(objType.name, prop);
+    if (objType.kind === "Struct") {
+      const st = this.structs.get(objType.name)!;
+      const field = st.fields.get(prop);
       if (field) {
-        this.assertMemberAccessible(field.visibility, field.declaringClass, objType.name, "field", prop, expr.name);
-        this.resolvedNames.set(expr, field.runtimeName);
-        this.recordHover(expr.name, "field", `${this.visPrefix(field.visibility)}${field.isConst ? "const" : "let"} ${objType.name}.${prop}: ${typeToString(field.type)}`, field.doc);
+        this.assertMemberAccessible(field.getVisibility, st.name, "field", prop, expr.name);
+        this.recordHover(
+          expr.name,
+          "field",
+          `${this.visPrefix(field.getVisibility)}${field.isConst ? "const" : "let"} ${objType.name}.${prop}: ${typeToString(field.type)}`,
+          field.doc
+        );
         return field.type;
       }
 
-      const methods = this.lookupMethods(objType.name, prop);
+      const methods = st.methods.get(prop) ?? [];
       if (methods.length > 0) {
         const chosen = this.resolveContextualOverload(methods, expected, `${objType.name}.${prop}`, expr.name);
-        this.assertMemberAccessible(chosen.visibility, chosen.declaringClass, objType.name, "method", prop, expr.name);
+        this.assertMemberAccessible(chosen.visibility, st.name, "method", prop, expr.name);
+        if (chosen.isMutating) {
+          if (chosen.hasParens) {
+            throw new TypeCheckError(`Cannot capture mutating method '${prop}' as a function value.`, expr.name);
+          }
+          this.checkMutableTarget(expr.object, `call mutating method '${prop}' on`, expr.name);
+        }
         if (chosen.returnType === undefined) {
           throw new TypeCheckError(
             `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
@@ -3413,34 +3653,52 @@ export class TypeChecker {
           : chosen.returnType;
       }
 
-      const classBuiltinInfo = lookupBuiltinMemberInfo(objType, prop);
-      if (classBuiltinInfo) {
+      const builtinOnStruct = lookupBuiltinMemberInfo(objType, prop);
+      if (builtinOnStruct) {
         this.recordHover(
           expr.name,
-          classBuiltinInfo.type.kind === "Function" ? "method" : "property",
-          `${typeToString(objType)}.${prop}: ${typeToString(classBuiltinInfo.type)}`,
-          classBuiltinInfo.doc
-
-        )
-        return classBuiltinInfo.type;
-      }
-
-      const privateField = this.lookupField(objType.name, prop, true);
-      if (privateField) {
-        throw new TypeCheckError(
-          `Cannot access private field '${prop}' of class '${privateField.declaringClass}'.`,
-          expr.name
+          builtinOnStruct.type.kind === "Function" ? "method" : "property",
+          `${typeToString(objType)}.${prop}: ${typeToString(builtinOnStruct.type)}`,
+          builtinOnStruct.doc
         );
+        return builtinOnStruct.type;
       }
 
-      const privateMethods = this.lookupMethods(objType.name, prop, true);
-      if (privateMethods.length > 0) {
-        throw new TypeCheckError(
-          `Cannot access private method '${prop}' of class '${privateMethods[0].declaringClass}'.`,
-          expr.name
-        );
+      throw new TypeCheckError(`Struct '${objType.name}' has no field or method '${prop}'.`, expr.name);
+    }
+
+    if (objType.kind === "Trait") {
+      const methods = this.lookupTraitMethods(objType.name, prop);
+      if (methods.length > 0) {
+        const chosen = this.resolveContextualOverload(methods, expected, `${objType.name}.${prop}`, expr.name);
+        if (chosen.isMutating) {
+          if (chosen.hasParens) {
+            throw new TypeCheckError(`Cannot capture mutating method '${prop}' as a function value.`, expr.name);
+          }
+          this.checkMutableTarget(expr.object, `call mutating method '${prop}' on`, expr.name);
+        }
+        if (!chosen.hasParens && chosen.throwsType) {
+          this.recordThrownError(chosen.throwsType, expr.name);
+        }
+        this.resolvedNames.set(expr, chosen.mangledName);
+        this.recordHover(expr.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
+        return chosen.hasParens
+          ? { kind: "Function", params: chosen.params, returnType: chosen.returnType!, throwsType: chosen.throwsType, hasParens: true }
+          : chosen.returnType!;
       }
-      throw new TypeCheckError(`Class '${objType.name}' has no field or method '${prop}'.`, expr.name);
+
+      const builtinOnTrait = lookupBuiltinMemberInfo(objType, prop);
+      if (builtinOnTrait) {
+        this.recordHover(
+          expr.name,
+          builtinOnTrait.type.kind === "Function" ? "method" : "property",
+          `${typeToString(objType)}.${prop}: ${typeToString(builtinOnTrait.type)}`,
+          builtinOnTrait.doc
+        );
+        return builtinOnTrait.type;
+      }
+
+      throw new TypeCheckError(`Trait '${objType.name}' has no method '${prop}'.`, expr.name);
     }
 
     const builtinInfo = lookupBuiltinMemberInfo(objType, prop);
@@ -3469,60 +3727,54 @@ export class TypeChecker {
     throw new TypeCheckError(`Type '${typeToString(objType)}' has no property or method '${prop}'.`, expr.name);
   }
 
-  public getClasses(): ReadonlyMap<string, ClassInfo> {
-    return this.classes;
-  }
-
   public getTopLevelSymbols(): ReadonlyMap<string, SymbolEntry> {
     return new Map(this.scope.entries());
   }
 
-  public getClassFields(className: string, fromClass?: string): Map<string, FieldInfo> {
+  public getStructs(): ReadonlyMap<string, StructInfo> { return this.structs; }
+  public getTraits(): ReadonlyMap<string, TraitInfo> { return this.traits; }
+
+  public getStructTraits(): Map<string, ReadonlySet<string>> {
+    const out = new Map<string, ReadonlySet<string>>();
+    for (const [name, st] of this.structs) out.set(name, st.traits);
+    return out;
+  }
+
+  public getStructFields(structName: string, fromStruct?: string): Map<string, FieldInfo> {
     const result = new Map<string, FieldInfo>();
-    let curr: string | undefined = className;
-    while (curr) {
-      const cls = this.classes.get(curr);
-      if (cls) {
-        for (const [name, info] of cls.fields) {
-          if (
-            !result.has(name) &&
-            this.isMemberAccessible(info.visibility, info.declaringClass, className, fromClass)
-          ) {
-            result.set(name, info);
-          }
-        }
-      }
-      curr = cls?.parent;
+    const st = this.structs.get(structName);
+    if (!st) return result;
+    for (const [name, info] of st.fields) {
+      if (this.isMemberAccessible(info.getVisibility, st.name, fromStruct)) result.set(name, info);
     }
     return result;
   }
 
-  public getClassMethods(
-    className: string,
-    fromClass?: string,
-    isSuper = false
-  ): Map<string, MethodInfo[]> {
+  public getStructMethods(structName: string, fromStruct?: string): Map<string, MethodInfo[]> {
     const result = new Map<string, MethodInfo[]>();
-    let curr: string | undefined = className;
-    while (curr) {
-      const cls = this.classes.get(curr);
-      if (cls) {
-        for (const [name, overloads] of cls.methods) {
-          const list = result.get(name) ?? [];
-          for (const m of overloads) {
-            if (
-              !this.isMemberAccessible(m.visibility, m.declaringClass, className, fromClass, isSuper)
-            ) {
-              continue;
-            }
-            if (!list.some((existing) => paramsEqual(existing.params, m.params))) {
-              list.push(m);
-            }
-          }
-          if (list.length > 0) result.set(name, list);
+    const st = this.structs.get(structName);
+    if (!st) return result;
+    for (const [name, overloads] of st.methods) {
+      const visible = overloads.filter((m) => this.isMemberAccessible(m.visibility, st.name, fromStruct));
+      if (visible.length > 0) result.set(name, visible);
+    }
+    return result;
+  }
+
+  public getTraitMethods(traitName: string): Map<string, MethodInfo[]> {
+    const result = new Map<string, MethodInfo[]>();
+    const tr = this.traits.get(traitName);
+    if (!tr) return result;
+    for (const name of [traitName, ...tr.allParents]) {
+      const info = this.traits.get(name);
+      if (!info) continue;
+      for (const [mName, overloads] of info.methods) {
+        const list = result.get(mName) ?? [];
+        for (const m of overloads) {
+          if (!list.some((e) => paramsEqual(e.params, m.params))) list.push(m);
         }
+        result.set(mName, list);
       }
-      curr = cls?.parent;
     }
     return result;
   }
@@ -3590,7 +3842,7 @@ export class TypeChecker {
 
     const fn = this.funcStack[this.funcStack.length - 1];
     if (fn) {
-      if (!isThrowsCompatible(errType, fn.declaredThrows, this.isSubclass)) {
+      if (!isThrowsCompatible(errType, fn.declaredThrows, this.conformsTo)) {
         fn.unhandledThrows.push({ type: errType, token });
       }
       return;
@@ -3715,10 +3967,10 @@ export class TypeChecker {
   }
 
   private checkThisFieldInInit(propToken: Token): FieldInfo {
-    const cls = this.currentClass!;
+    const st = this.currentStruct!;
     const prop = propToken.lexeme;
 
-    const ownField = cls.fields.get(prop);
+    const ownField = st.fields.get(prop);
     if (ownField) {
       if (ownField.declOrder >= this.initializingFieldOrder!) {
         throw new TypeCheckError(
@@ -3726,24 +3978,23 @@ export class TypeChecker {
           propToken
         );
       }
+      if (!ownField.hasDefault && ownField.type.kind !== "Optional") {
+        throw new TypeCheckError(
+          `Uninitialized field '${prop}' cannot be read in another field initializer; move this logic into 'init()'.`,
+          propToken
+        );
+      }
       return ownField;
     }
 
-    if (cls.parent) {
-      const parentField = this.lookupInheritedField(cls.parent, prop);
-      if (parentField) return parentField;
-      const priv = this.lookupField(cls.parent, prop, true);
-      if (priv) throw new TypeCheckError(`Cannot access private field '${prop}' of class '${priv.declaringClass}'.`, propToken);
-    }
-
-    if (this.lookupMethods(cls.name, prop).length > 0) {
+    if ((st.methods.get(prop)?.length ?? 0) > 0) {
       throw new TypeCheckError(
         `Cannot call method '${prop}' on 'this' inside a field initializer; move this logic into 'init()'.`,
         propToken
       );
     }
 
-    throw new TypeCheckError(`Class '${cls.name}' has no field '${prop}'.`, propToken);
+    throw new TypeCheckError(`Struct '${st.name}' has no field '${prop}'.`, propToken);
   }
 
   private checkMutableTarget(expr: Expr, action: string, token: Token): void {
@@ -3751,6 +4002,16 @@ export class TypeChecker {
       case "Grouping":
         this.checkMutableTarget(expr.expr, action, token);
         return;
+
+      case "ThisExpr": {
+        if (!this.inMutatingMethod && this.currentMethodName !== "init" && this.initializingFieldOrder === undefined) {
+          throw new TypeCheckError(
+            `Cannot ${action} 'this' inside a non-mutating method; mark the method 'mutating func'.`,
+            token
+          );
+        }
+        return;
+      }
 
       case "Identifier": {
         const entry = this.scope.lookup(expr.name);
@@ -3764,22 +4025,39 @@ export class TypeChecker {
       }
 
       case "MemberAccess": {
-        const objType = this.exprTypes.get(expr.object);
-        if (objType?.kind === "Class") {
-          const field = this.lookupField(objType.name, expr.name.lexeme);
+        if (
+          expr.object.kind === "Identifier" &&
+          !this.scope.lookup(expr.object.name) &&
+          this.structs.has(expr.object.name)
+        ) {
+          const st = this.structs.get(expr.object.name)!;
+          const field = st.staticFields.get(expr.name.lexeme);
           if (field) {
+            this.assertMemberAccessible(field.setVisibility, st.name, "field", expr.name.lexeme, token, "modify");
             if (field.isConst) {
               throw new TypeCheckError(
-                `Cannot ${action} immutable constant field '${objType.name}.${expr.name.lexeme}'.`,
+                `Cannot ${action} immutable static constant '${st.name}.${expr.name.lexeme}'.`,
                 token
               );
             }
             return;
           }
         }
-        if (this.initializingFieldOrder !== undefined && expr.object.kind === "ThisExpr") {
-          const field = this.checkThisFieldInInit(expr.name);
-          this.resolvedNames.set(expr, field.runtimeName);
+        const objType = this.exprTypes.get(expr.object);
+        if (objType?.kind === "Struct") {
+          const st = this.structs.get(objType.name);
+          const field = st?.fields.get(expr.name.lexeme);
+          if (field) {
+            this.assertMemberAccessible(field.setVisibility, objType.name, "field", expr.name.lexeme, token, "modify");
+            if (field.isConst) {
+              throw new TypeCheckError(
+                `Cannot ${action} immutable constant field '${objType.name}.${expr.name.lexeme}'.`,
+                token
+              );
+            }
+            this.checkMutableTarget(expr.object, action, token);
+            return;
+          }
         }
         throw new TypeCheckError(
           `Cannot ${action} temporary value returned by '.${expr.name.lexeme}'; bind it to a 'let' variable first.`,

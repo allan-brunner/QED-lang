@@ -19,14 +19,16 @@ import { Type, typeToString } from "./types.js";
 const PROBE_IDENT = "__qed_complete__";
 
 const KEYWORD_DOCS: ReadonlyArray<readonly [string, string]> = [
-  ["let", "Declares a mutable variable or class field."],
-  ["const", "Declares an immutable constant or class field."],
-  ["func", "Declares a function or class method."],
-  ["class", "Declares a class type."],
-  ["inherits", "Specifies a superclass in a class declaration."],
-  ["public", "Class member visibility accessible everywhere (default)."],
-  ["protected", "Class member visibility accessible within the class and its subclasses."],
-  ["private", "Class member visibility accessible only within the declaring class."],
+  ["let", "Declares a mutable variable or struct field."],
+  ["const", "Declares an immutable constant or struct field."],
+  ["func", "Declares a function or struct method."],
+  ["struct", "Declares a value-semantic struct type."],
+  ["trait", "Declares an interface/trait contract implemented by structs."],
+  ["mutating", "Marks a struct method allowed to mutate `this` in place."],
+  ["static", "Marks a struct-level constant, field, or method."],
+  ["with", "Creates a modified copy of a struct (`p with { x: 10 }`)."],
+  ["public", "Member visibility accessible everywhere (default)."],
+  ["private", "Member visibility restricted to the declaring struct (`private` or `private(set)`)."],
   ["import", "Imports a built-in module (`\"io\"`, `\"math\"`, `\"linalg\"`) or local `.qed` file."],
   ["if", "Conditional expression (`if cond { ... } else { ... }`)."],
   ["else", "Fallback branch for an `if` expression."],
@@ -38,9 +40,9 @@ const KEYWORD_DOCS: ReadonlyArray<readonly [string, string]> = [
   ["break", "Exits the enclosing loop, optionally yielding a value (`break v;`)."],
   ["continue", "Skips to the next iteration of the enclosing loop."],
   ["try", "Executes a block with `catch` error handling and/or `finally` cleanup."],
-  ["catch", "Pattern-matches thrown `Error` subclasses (`catch { e: MathError => ... }`)."],
+  ["catch", "Pattern-matches thrown `Error` implementations (`catch { e: MathError => ... }`)."],
   ["finally", "Cleanup block that always runs when leaving a `try` expression."],
-  ["throw", "Throws an `Error` (or subclass) instance (`throw MathError(\"...\");`)."],
+  ["throw", "Throws an `Error` (or implementation) instance (`throw MathError(\"...\");`)."],
   ["throws", "Declares the `Error` type a function or method may throw (`: Double throws MathError`)."],
   ["true", "Boolean true literal."],
   ["false", "Boolean false literal."],
@@ -166,15 +168,15 @@ export function getHover(
 function buildMemberItems(
   objType: Type,
   checker: TypeChecker,
-  currentClass?: string
+  currentStruct?: string
 ): CompletionItem[] {
   const items: CompletionItem[] = [];
   const seen = new Set<string>();
 
-  if (objType.kind === "Class") {
-    for (const [name, field] of checker.getClassFields(objType.name, currentClass)) {
+  if (objType.kind === "Struct") {
+    for (const [name, field] of checker.getStructFields(objType.name, currentStruct)) {
       seen.add(name);
-      const vis = field.visibility === "public" ? "" : `${field.visibility} `;
+      const vis = field.getVisibility === "public" ? "" : `${field.getVisibility} `;
       items.push({
         label: name,
         kind: "field",
@@ -185,7 +187,25 @@ function buildMemberItems(
       });
     }
 
-    for (const [name, overloads] of checker.getClassMethods(objType.name, currentClass)) {
+    for (const [name, overloads] of checker.getStructMethods(objType.name, currentStruct)) {
+      if (name === "init") continue;
+      seen.add(name);
+      for (const m of overloads) {
+        const vis = m.visibility === "public" ? "" : `${m.visibility} `;
+        items.push({
+          label: name,
+          kind: "method",
+          detail: `${vis}${formatOverloadDetail(m)}`,
+          doc: m.doc,
+          insertText: name,
+          sortPriority: 1,
+        });
+      }
+    }
+  }
+
+  if (objType.kind === "Trait") {
+    for (const [name, overloads] of checker.getTraitMethods(objType.name)) {
       if (name === "init") continue;
       seen.add(name);
       for (const m of overloads) {
@@ -217,6 +237,46 @@ function buildMemberItems(
   return items;
 }
 
+function buildStaticMemberItems(
+  structName: string,
+  checker: TypeChecker,
+  currentStruct?: string
+): CompletionItem[] {
+  const items: CompletionItem[] = [];
+  const st = checker.getStructs().get(structName);
+  if (!st) return items;
+
+  for (const [name, field] of st.staticFields) {
+    if (!checker.isMemberAccessible(field.getVisibility, st.name, currentStruct)) continue;
+    const vis = field.getVisibility === "public" ? "" : `${field.getVisibility} `;
+    items.push({
+      label: name,
+      kind: "field",
+      detail: `${vis}static ${typeToString(field.type)}`,
+      doc: field.doc,
+      insertText: name,
+      sortPriority: 0,
+    });
+  }
+
+  for (const [name, overloads] of st.staticMethods) {
+    for (const m of overloads) {
+      if (!checker.isMemberAccessible(m.visibility, st.name, currentStruct)) continue;
+      const vis = m.visibility === "public" ? "" : `${m.visibility} `;
+      items.push({
+        label: name,
+        kind: "method",
+        detail: `${vis}static ${formatOverloadDetail(m)}`,
+        doc: m.doc,
+        insertText: name,
+        sortPriority: 1,
+      });
+    }
+  }
+
+  return items;
+}
+
 function buildTypeItems(checker: TypeChecker, allowVoid: boolean): CompletionItem[] {
   const items: CompletionItem[] = [];
 
@@ -233,12 +293,23 @@ function buildTypeItems(checker: TypeChecker, allowVoid: boolean): CompletionIte
     });
   }
 
-  for (const [name, cls] of checker.getClasses()) {
+  for (const [name, st] of checker.getStructs()) {
     items.push({
       label: name,
-      kind: "class",
-      detail: cls.parent ? `class inherits ${cls.parent}` : "class",
-      doc: cls.doc,
+      kind: "struct",
+      detail: st.directTraits.length > 0 ? `struct : ${st.directTraits.join(", ")}` : "struct",
+      doc: st.doc,
+      insertText: name,
+      sortPriority: 0,
+    });
+  }
+
+  for (const [name, tr] of checker.getTraits()) {
+    items.push({
+      label: name,
+      kind: "trait",
+      detail: tr.parents.length > 0 ? `trait : ${tr.parents.join(", ")}` : "trait",
+      doc: tr.doc,
       insertText: name,
       sortPriority: 0,
     });
@@ -250,7 +321,7 @@ function buildTypeItems(checker: TypeChecker, allowVoid: boolean): CompletionIte
 function buildIdentifierItems(
   symbols: ReadonlyMap<string, SymbolEntry>,
   checker: TypeChecker,
-  ctx: { inClass: boolean; hasSuper: boolean; inMethod: boolean }
+  ctx: { inStruct: boolean; inMethod: boolean }
 ): CompletionItem[] {
   const items: CompletionItem[] = [];
 
@@ -278,12 +349,23 @@ function buildIdentifierItems(
     }
   }
 
-  for (const [name, cls] of checker.getClasses()) {
+  for (const [name, st] of checker.getStructs()) {
     items.push({
       label: name,
-      kind: "class",
-      detail: cls.parent ? `class inherits ${cls.parent}` : "class",
-      doc: cls.doc,
+      kind: "struct",
+      detail: st.directTraits.length > 0 ? `struct : ${st.directTraits.join(", ")}` : "struct",
+      doc: st.doc,
+      insertText: name,
+      sortPriority: 1,
+    });
+  }
+
+  for (const [name, tr] of checker.getTraits()) {
+    items.push({
+      label: name,
+      kind: "trait",
+      detail: tr.parents.length > 0 ? `trait : ${tr.parents.join(", ")}` : "trait",
+      doc: tr.doc,
       insertText: name,
       sortPriority: 1,
     });
@@ -300,24 +382,13 @@ function buildIdentifierItems(
     });
   }
 
-  if (ctx.inClass) {
+  if (ctx.inStruct) {
     items.push({
       label: "this",
       kind: "keyword",
-      detail: "current instance",
-      doc: "Reference to the current class instance.",
+      detail: "current value",
+      doc: "Reference to the current struct value.",
       insertText: "this",
-      sortPriority: 0,
-    });
-  }
-
-  if (ctx.hasSuper && ctx.inMethod) {
-    items.push({
-      label: "super",
-      kind: "keyword",
-      detail: "superclass",
-      doc: "Accesses a method or constructor on the direct superclass.",
-      insertText: "super",
       sortPriority: 0,
     });
   }
@@ -375,9 +446,9 @@ function buildProbeCandidates(
 
   if (trimmedBefore.endsWith(":") || trimmedBefore.endsWith("->") || trimmedBefore.endsWith("<")) {
     const angleClose = trimmedBefore.endsWith("<") ? ">" : "";
-    if (/^\s*(?:(?:public|protected|private)\s+)?(let|const)\b/.test(beforePrefix)) {
+    if (/^\s*(?:(?:public|private(?:\s*\(\s*set\s*\))?|static)\s+)*(let|const)\b/.test(beforePrefix)) {
       candidates.push(splice(`${beforePrefix}${PROBE_IDENT}${angleClose} = None;`));
-    } else if (/^\s*(?:(?:public|protected|private)\s+)?func\b/.test(beforePrefix)) {
+    } else if (/^\s*(?:(?:public|private|static|mutating)\s+)*func\b/.test(beforePrefix)) {
       candidates.push(splice(`${beforePrefix}${PROBE_IDENT}${angleClose}${closers} {}`));
     }
   }
@@ -469,34 +540,19 @@ export function getCompletions(
     switch (probe.kind) {
       case "member":
         return {
-          items: filterAndSort(buildMemberItems(probe.objType, checker, probe.currentClass), prefix),
+          items: filterAndSort(buildMemberItems(probe.objType, checker, probe.currentStruct), prefix),
           replaceStartCol,
           replaceEndCol: safeCol,
           triggerKind: "member",
         };
 
-      case "super": {
-        const items: CompletionItem[] = [];
-        for (const [name, overloads] of checker.getClassMethods(probe.parentClass, probe.currentClass, true)) {
-          for (const m of overloads) {
-            const vis = m.visibility === "public" ? "" : `${m.visibility} `;
-            items.push({
-              label: name,
-              kind: "method",
-              detail: `${vis}${formatOverloadDetail(m)}`,
-              doc: m.doc,
-              insertText: name,
-              sortPriority: name === "init" ? 1 : 0,
-            });
-          }
-        }
+      case "static":
         return {
-          items: filterAndSort(items, prefix),
+          items: filterAndSort(buildStaticMemberItems(probe.structName, checker, probe.currentStruct), prefix),
           replaceStartCol,
           replaceEndCol: safeCol,
           triggerKind: "member",
         };
-      }
 
       case "type":
         return {
@@ -510,8 +566,7 @@ export function getCompletions(
         return {
           items: filterAndSort(
             buildIdentifierItems(probe.symbols, checker, {
-              inClass: probe.inClass,
-              hasSuper: probe.hasSuper,
+              inStruct: probe.inStruct,
               inMethod: probe.inMethod,
             }),
             prefix
@@ -529,7 +584,7 @@ export function getCompletions(
 
   if (trimmedBefore.endsWith(":") || trimmedBefore.endsWith("->")) {
     const items = fallbackChecker
-      ? buildTypeItems(fallbackChecker, /^\s*(?:(?:public|protected|private)\s+)?func\b/.test(beforePrefix))
+      ? buildTypeItems(fallbackChecker, /^\s*(?:(?:public|private|static|mutating)\s+)*func\b/.test(beforePrefix))
       : [...BUILTIN_TYPE_DOCS.entries()].map(([name, doc]) => ({
         label: name,
         kind: "type" as const,
@@ -549,8 +604,7 @@ export function getCompletions(
   return {
     items: filterAndSort(
       buildIdentifierItems(fallbackSymbols, fallbackChecker ?? new TypeChecker(), {
-        inClass: false,
-        hasSuper: false,
+        inStruct: false,
         inMethod: false,
       }),
       prefix

@@ -9,7 +9,15 @@ import { Parser } from "../../src/core/parser.js";
 function runQED(code: string) {
   const analysis = analyze(code);
   expect(analysis.diagnostics).toEqual([]);
-  const proto = new Compiler().compileProgram(analysis.ast, false, analysis.exprTypes, new Map(), analysis.resolvedNames, analysis.coercions);
+  const proto = new Compiler().compileProgram(
+    analysis.ast,
+    false,
+    analysis.exprTypes,
+    new Map(),
+    analysis.resolvedNames,
+    analysis.coercions,
+    analysis.structTraits
+  );
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
   vm.run(proto);
@@ -29,7 +37,8 @@ function runQEDWithModules(code: string, modules: Record<string, string>) {
     analysis.exprTypes,
     analysis.modules,
     analysis.resolvedNames,
-    analysis.coercions
+    analysis.coercions,
+    analysis.structTraits,
   );
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
@@ -524,8 +533,8 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
     }
     mutateLocal(row);
 
-    // Return-by-value from class methods
-    class Box {
+    // Return-by-value from struct methods
+    struct Box {
       let items: List<Int> = [10, 20];
       func getItems(): List<Int> => this.items;
     }
@@ -552,7 +561,7 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
   it("supports no-newline print, .toString on all types, and implicit string printing", () => {
     const { output, vm } = runQED(`
     import "io";
-    class Box { let v = 7; }
+    struct Box { let v = 7; }
 
     let xs = [1, 2, 3];
     let m = <1, 2; 3, 4>;
@@ -607,107 +616,129 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
   });
 });
 
-describe("VM & Compiler - Classes, Inheritance & Multi-File Imports", () => {
-  it("runs classes, forward inheritance, field initializers, init, overrides, and parameterless methods", () => {
+describe("VM & Compiler - Structs, Value Semantics, Traits & Multi-File Imports", () => {
+  it("enforces struct value semantics, structural equality, mutating func, uninitialized fields, and with {}", () => {
     const { vm } = runQED(`
-      class Square inherits Shape {
-        let size: Double = 0;
+      struct Point {
+        public const id: Int;
+        public let x: Double;
+        public let y: Double;
+        public let tag: String?;
 
-        func init(size: Double) {
-          this.id = 42;
-          if size < 0 { return; }
-          this.size = size;
+        func init(id: Int, x: Double, y: Double) {
+          this.id = id;
+          this.x = x;
+          this.y = y;
         }
 
-        func area: Double => this.size ** 2;
-        func label(): String => "Square";
+        func norm: Double => (this.x ** 2 + this.y ** 2).sqrt;
+
+        mutating func translate(dx: Double, dy: Double): Void {
+          this.x += dx;
+          this.y += dy;
+        }
       }
 
-      class Shape {
-        let id: Int = 1;
-        func getId(): Int => this.id;
-        func label(): String => "Shape";
-      }
+      const p1 = Point(1, 3.0, 4.0);
+      let p2 = p1;                  // independent value copy
+      p2.translate(7.0, -4.0);      // mutates p2 only
 
-      class Empty {}
+      const p3 = p1 with { id: 2, x: 6.0 };
+      let eqSame = p1 == Point(1, 3.0, 4.0);
+      let eqDiff = p1 == p2;
 
-      let sq = Square(10);
-      let area = sq.area;
-      let id = sq.getId();
-      let lbl = sq.label();
-      let negSq = Square(-5);
-      let negArea = negSq.area;
-      let e = Empty();
-      let asShape: Shape = sq;
-      let same = asShape == sq;
+      // Structs work as structural Map/Set keys
+      let labels: Map<Point, String> = {};
+      labels[p1] = "origin-34";
+      let found = labels.get(Point(1, 3.0, 4.0)).unwrapOr("missing");
+
+      let p1x = p1.x;
+      let p2x = p2.x;
+      let p3id = p3.id;
+      let p3x = p3.x;
+      let p3y = p3.y;
+      let tagNone = p1.tag.isNone;
+      let norm1 = p1.norm;
     `);
 
-    expect(vm.getGlobal("area")).toEqual({ kind: "Double", value: 100 });
-    expect(vm.getGlobal("id")).toEqual({ kind: "Int", value: 42 });
-    expect(vm.getGlobal("lbl")).toEqual({ kind: "String", value: "Square" });
-    expect(vm.getGlobal("negArea")).toEqual({ kind: "Double", value: 0 });
-    expect(vm.getGlobal("same")).toEqual({ kind: "Boolean", value: true });
-    expect(vm.getGlobal("e")).toMatchObject({ kind: "Instance" });
+    expect(vm.getGlobal("p1x")).toEqual({ kind: "Double", value: 3 });
+    expect(vm.getGlobal("p2x")).toEqual({ kind: "Double", value: 10 });
+    expect(vm.getGlobal("p3id")).toEqual({ kind: "Int", value: 2 });
+    expect(vm.getGlobal("p3x")).toEqual({ kind: "Double", value: 6 });
+    expect(vm.getGlobal("p3y")).toEqual({ kind: "Double", value: 4 });
+    expect(vm.getGlobal("tagNone")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("norm1")).toEqual({ kind: "Double", value: 5 });
+    expect(vm.getGlobal("eqSame")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("eqDiff")).toEqual({ kind: "Boolean", value: false });
+    expect(vm.getGlobal("found")).toEqual({ kind: "String", value: "origin-34" });
   });
 
-  it("supports bound methods as first-class functions, closures capturing this, and field widening", () => {
+  it("supports static constants/methods, private init factories, trait dispatch (field & method), and bound snapshots", () => {
     const { vm } = runQED(`
-      class Counter {
-        let value: Double = 0;
-
-        func init(start: Double) {
-          this.value = start;
-        }
-
-        func add(delta: Double): Double {
-          this.value = this.value + delta;
-          return this.value;
-        }
-
-        func makeStepper(step: Double): () -> Double {
-          func next(): Double {
-            this.value = this.value + step;
-            return this.value;
-          }
-          return next;
-        }
+      trait Named { func name: String; }
+      trait Shape : Named {
+        func area: Double;
+        func describe(): String;
       }
 
-      let c = Counter(10);
-      let boundAdd: (Double) -> Double = c.add;
-      let afterBound = boundAdd(5);
+      struct Square : Shape {
+        public const name: String;          // satisfies trait Named.name via field!
+        public private(set) let side: Double;
+        public static const unit: Square = Square("unit", 1.0);
 
-      let stepper = c.makeStepper(2.5);
-      let s1 = stepper();
-      let s2 = stepper();
+        private func init(name: String, side: Double) {
+          this.name = name;
+          this.side = side;
+        }
 
-      c.value = 100; // Int widens to Double on member assignment
-      let widened = c.value;
+        public static func create(side: Double): Square => Square("Square", side);
+        func area: Double => this.side ** 2;
+        func describe(): String => this.name + ":" + this.area;
+      }
+
+      struct Dot : Shape {
+        func name: String => "Dot";         // satisfies trait Named.name via parameterless func!
+        func area: Double => 0.0;
+        func describe(): String => "Dot:0";
+      }
+
+      let sq = Square.create(5.0);
+      let shapes: List<Shape> = [Square.unit, sq, Dot()];
+      let totalArea = 0.0;
+      let names = "";
+      for s in shapes {
+        totalArea += s.area;
+        names = names + s.name + "|";
+      }
+
+      // Bound non-mutating method captures a snapshot of the struct value
+      let snapDesc: () -> String = sq.describe;
+      let d1 = snapDesc();
     `);
 
-    expect(vm.getGlobal("afterBound")).toEqual({ kind: "Double", value: 15 });
-    expect(vm.getGlobal("s1")).toEqual({ kind: "Double", value: 17.5 });
-    expect(vm.getGlobal("s2")).toEqual({ kind: "Double", value: 20 });
-    expect(vm.getGlobal("widened")).toEqual({ kind: "Double", value: 100 });
+    expect(vm.getGlobal("totalArea")).toEqual({ kind: "Double", value: 26 });
+    expect(vm.getGlobal("names")).toEqual({ kind: "String", value: "unit|Square|Dot|" });
+    expect(vm.getGlobal("d1")).toEqual({ kind: "String", value: "Square:25" });
   });
 
-  it("executes multi-file and diamond imports with shared state and cross-file inheritance", () => {
+  it("executes multi-file diamond imports with shared state and cross-file traits", () => {
     const { vm } = runQEDWithModules(
       `
         import "a";
         import "b";
 
-        class Cylinder inherits Circle {
-          let height: Double = 1.0;
-          func init(r: Double, h: Double) {
-            this.r = r;
-            this.height = h;
-          }
-          func volume: Double => this.area * this.height;
+        struct Cylinder : HasArea {
+          public const r: Double;
+          public const h: Double;
+          func init(r: Double, h: Double) { this.r = r; this.h = h; }
+          func area: Double => circleArea(this.r);
+          func volume: Double => this.area * this.h;
         }
 
-        let cyl = Cylinder(2, 5);
+        let cyl = Cylinder(2.0, 5.0);
         let vol = cyl.volume;
+        let asTrait: HasArea = cyl;
+        let tArea = asTrait.area;
         let combined = fromA() + fromB();
       `,
       {
@@ -715,181 +746,16 @@ describe("VM & Compiler - Classes, Inheritance & Multi-File Imports", () => {
           import "math";
           let initRuns = 0;
           initRuns = initRuns + 1;
-          class Circle {
-            let r: Double = 1.0;
-            func area: Double => π * this.r ** 2;
-          }
+          trait HasArea { func area: Double; }
+          func circleArea(r: Double): Double => π * r ** 2;
         `,
-        a: `
-          import "base";
-          func fromA(): Int => initRuns * 10;
-        `,
-        b: `
-          import "base";
-          func fromB(): Int => initRuns;
-        `,
+        a: `import "base"; func fromA(): Int => initRuns * 10;`,
+        b: `import "base"; func fromB(): Int => initRuns;`,
       }
     );
 
-    // `base` executed exactly once despite diamond import through `a` and `b`
     expect(vm.getGlobal("combined")).toEqual({ kind: "Int", value: 11 });
     expect(vm.getGlobal("vol")).toEqual({ kind: "Double", value: Math.PI * 20 });
-  });
-});
-
-describe("VM & Compiler - Overloading, Overriding & super", () => {
-  it("resolves overloaded top-level, local, and first-class functions by specificity", () => {
-    const { vm } = runQED(`
-      func describe(x: Int): String => "int:" + x;
-      func describe(x: Double): String => "double:" + x;
-      func describe(x: String): String => "str:" + x;
-      func describe(a: Int, b: Int): String => "pair:" + (a + b);
-
-      let a = describe(5);        // exact Int beats Double
-      let b = describe(2.5);      // Float widens to Double
-      let c = describe("hi");
-      let d = describe(3, 4);
-
-      // Contextual disambiguation for first-class function values
-      let fInt: (Int) -> String = describe;
-      let fStr: (String) -> String = describe;
-      let e = fInt(9);
-      let f = fStr("ok");
-
-      // Local block overloads
-      let localRes = {
-        func bump(x: Int): Int => x + 1;
-        func bump(s: String): Int => s.length;
-        bump(10) + bump("abcd")
-      };
-    `);
-
-    expect(vm.getGlobal("a")).toEqual({ kind: "String", value: "int:5" });
-    expect(vm.getGlobal("b")).toEqual({ kind: "String", value: "double:2.5" });
-    expect(vm.getGlobal("c")).toEqual({ kind: "String", value: "str:hi" });
-    expect(vm.getGlobal("d")).toEqual({ kind: "String", value: "pair:7" });
-    expect(vm.getGlobal("e")).toEqual({ kind: "String", value: "int:9" });
-    expect(vm.getGlobal("f")).toEqual({ kind: "String", value: "str:ok" });
-    expect(vm.getGlobal("localRes")).toEqual({ kind: "Int", value: 15 });
-  });
-
-  it("supports overloaded init constructors, overloaded methods, covariant overrides, and 3-level super chains", () => {
-    const { vm } = runQED(`
-      class Animal {
-        let name: String = "unknown";
-        func init() {}
-        func init(name: String) {
-          this.name = name;
-        }
-        func speak(): String => this.name + ": ...";
-        func speak(times: Int): String => this.name + "x" + times;
-        func clone(): Animal => Animal(this.name);
-      }
-
-      class Dog inherits Animal {
-        func init(name: String) {
-          super.init(name);
-        }
-        func speak(): String => super.speak() + " woof";
-        // Covariant return type override (Dog <: Animal)
-        func clone(): Dog => Dog(this.name);
-      }
-
-      class Puppy inherits Dog {
-        func init(name: String) {
-          super.init(name);
-        }
-        func speak(): String => super.speak() + "!";
-        func makeSpeaker(): () -> String {
-          func inner(): String => super.speak();
-          return inner;
-        }
-      }
-
-      let a0 = Animal();
-      let p = Puppy("Max");
-      let poly: Animal = p;
-
-      let s1 = poly.speak();          // Dynamic dispatch through 3-level super chain
-      let s2 = poly.speak(3);         // Inherited overload
-      let s3 = p.makeSpeaker()();     // super inside closure
-      let cloned: Dog = p.clone();    // Covariant override
-    `);
-
-    expect(vm.getGlobal("a0")).toMatchObject({ kind: "Instance" });
-    expect(vm.getGlobal("s1")).toEqual({ kind: "String", value: "Max: ... woof!" });
-    expect(vm.getGlobal("s2")).toEqual({ kind: "String", value: "Maxx3" });
-    expect(vm.getGlobal("s3")).toEqual({ kind: "String", value: "Max: ... woof" });
-    expect(vm.getGlobal("cloned")).toMatchObject({ kind: "Instance" });
-  });
-
-  it("isolates private fields and methods across inheritance via compile-time mangling", () => {
-    const { vm } = runQED(`
-      class Parent {
-        private let x: Int = 10;
-        private let doubled: Int = this.x * 2;
-        protected let shared: Int = 5;
-
-        private func compute(): Int => this.x + this.doubled;
-
-        func bumpParent(delta: Int): Int {
-          this.x += delta;
-          this.x++;
-          return this.compute();
-        }
-        func readParent(): Int => this.x;
-        func parentCompute(): Int => this.compute();
-      }
-
-      class Child inherits Parent {
-        // Declaring same names as Parent's private members must not collide
-        private let x: String = "child";
-        private func compute(): String => this.x + ":" + this.shared.toString;
-
-        func readChild(): String => this.compute();
-        func bumpShared(): Int {
-          this.shared += 7;
-          return this.shared;
-        }
-      }
-
-      let c = Child();
-      let pBefore = c.readParent();
-      let pAfter = c.bumpParent(4);   // Parent.x becomes 10 + 4 + 1 = 15; 15 + 20 = 35
-      let pFinal = c.readParent();
-      let cBefore = c.readChild();
-      let sAfter = c.bumpShared();    // shared becomes 12
-      let cAfter = c.readChild();
-      let pCompute = c.parentCompute();
-    `);
-
-    expect(vm.getGlobal("pBefore")).toEqual({ kind: "Int", value: 10 });
-    expect(vm.getGlobal("pAfter")).toEqual({ kind: "Int", value: 35 });
-    expect(vm.getGlobal("pFinal")).toEqual({ kind: "Int", value: 15 });
-    expect(vm.getGlobal("cBefore")).toEqual({ kind: "String", value: "child:5" });
-    expect(vm.getGlobal("sAfter")).toEqual({ kind: "Int", value: 12 });
-    expect(vm.getGlobal("cAfter")).toEqual({ kind: "String", value: "child:12" });
-    expect(vm.getGlobal("pCompute")).toEqual({ kind: "Int", value: 35 });
-  });
-
-  it("rejects incompatible overrides, field shadowing, and ambiguous overload calls", () => {
-    const badOverride = analyze(`
-      class Base { func f(x: Int): Int => x; }
-      class Sub inherits Base { func f(x: Int): String => "nope"; }
-    `);
-    expect(badOverride.ok).toBe(false);
-
-    const badShadow = analyze(`
-      class Base { let x: Int = 1; }
-      class Sub inherits Base { let x: String = "bad"; }
-    `);
-    expect(badShadow.ok).toBe(false);
-
-    const ambiguous = analyze(`
-      func mix(a: Int, b: Double): Int => 1;
-      func mix(a: Double, b: Int): Int => 2;
-      let r = mix(1, 2);
-    `);
-    expect(ambiguous.ok).toBe(false);
+    expect(vm.getGlobal("tArea")).toEqual({ kind: "Double", value: Math.PI * 4 });
   });
 });

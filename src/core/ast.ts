@@ -17,18 +17,63 @@ export interface CatchArm {
   readonly token: Token;
 }
 
+export interface TraitMethodSig {
+  readonly docComment?: string;
+  readonly identifier: Token;
+  readonly hasParens: boolean;
+  readonly isMutating: boolean;
+  readonly params: readonly FuncParam[];
+  readonly returnType?: TypeNode;
+  readonly throwsType?: TypeNode;
+}
+
 export type AssignTarget = Extract<Expr, { kind: "Identifier" | "MemberAccess" | "Index" }>;
-export type Visibility = "public" | "protected" | "private";
+export type Visibility = "public" | "private";
 
 export type Stmt =
   | { readonly kind: "ImportDecl"; readonly path: Token }
-  | { readonly kind: "ClassDecl"; readonly docComment?: string; readonly identifier: Token; readonly inherits?: Token; readonly members: readonly Stmt[]; }
-  | { readonly kind: "FuncDecl"; readonly docComment?: string; readonly visibility?: Visibility; readonly identifier: Token; readonly hasParens: boolean; readonly params: readonly FuncParam[]; readonly returnType?: TypeNode; readonly throwsType?: TypeNode; readonly body: Expr; }
+  | {
+    readonly kind: "StructDecl";
+    readonly docComment?: string;
+    readonly identifier: Token;
+    readonly traits: readonly Token[];
+    readonly members: readonly Stmt[];
+  }
+  | {
+    readonly kind: "TraitDecl";
+    readonly docComment?: string;
+    readonly identifier: Token;
+    readonly parents: readonly Token[];
+    readonly methods: readonly TraitMethodSig[];
+  }
+  | {
+    readonly kind: "FuncDecl";
+    readonly docComment?: string;
+    readonly visibility?: Visibility;
+    readonly isStatic?: boolean;
+    readonly isMutating?: boolean;
+    readonly identifier: Token;
+    readonly hasParens: boolean;
+    readonly params: readonly FuncParam[];
+    readonly returnType?: TypeNode;
+    readonly throwsType?: TypeNode;
+    readonly body: Expr;
+  }
   | { readonly kind: "ThrowStmt"; readonly value: Expr; readonly token: Token }
   | { readonly kind: "ContinueStmt"; readonly token: Token }
   | { readonly kind: "BreakStmt"; readonly returned?: Expr; readonly token: Token }
   | { readonly kind: "ReturnStmt"; readonly returned?: Expr; readonly token: Token }
-  | { readonly kind: "VarDecl"; readonly docComment?: string; readonly visibility?: Visibility; readonly isConst: boolean; readonly name: Token; readonly typeAnnotation?: TypeNode; readonly initializer: Expr; }
+  | {
+    readonly kind: "VarDecl";
+    readonly docComment?: string;
+    readonly visibility?: Visibility;
+    readonly setVisibility?: Visibility;
+    readonly isStatic?: boolean;
+    readonly isConst: boolean;
+    readonly name: Token;
+    readonly typeAnnotation?: TypeNode;
+    readonly initializer?: Expr;
+  }
   | { readonly kind: "ExprStmt"; readonly expr: Expr; readonly hasSemicolon: boolean }
   ;
 
@@ -43,7 +88,6 @@ export type Expr =
   | { readonly kind: "Identifier"; readonly name: string; readonly token: Token }
   | { readonly kind: "Wildcard"; readonly token: Token }
   | { readonly kind: "ThisExpr"; readonly token: Token }
-  | { readonly kind: "SuperAccess"; readonly token: Token; readonly name: Token }
   | { readonly kind: "Grouping"; readonly expr: Expr }
   | { readonly kind: "ListLit"; readonly elements: readonly Expr[]; readonly token: Token }
   | { readonly kind: "ListDynamicLit"; readonly start: Expr; readonly end: Expr; readonly inclusive: boolean; readonly step?: Expr; readonly token: Token }
@@ -75,6 +119,12 @@ export type Expr =
     readonly operator: Token;
     readonly target: AssignTarget;
     readonly prefix: boolean;
+  }
+  | {
+    readonly kind: "WithExpr";
+    readonly target: Expr;
+    readonly updates: readonly { readonly name: Token; readonly value: Expr }[];
+    readonly token: Token;
   }
 
   // Control flow & block expressions

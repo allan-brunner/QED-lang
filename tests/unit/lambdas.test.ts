@@ -12,7 +12,8 @@ function runQED(code: string) {
     analysis.exprTypes,
     analysis.modules,
     analysis.resolvedNames,
-    analysis.coercions
+    analysis.coercions,
+    analysis.structTraits,
   );
   const output: string[] = [];
   const vm = new VM({ maxSteps: 100_000, stdout: (s) => output.push(s) });
@@ -38,8 +39,8 @@ describe("Lambdas & Functional Collection Methods", () => {
       let xs = [1, 2, 3, 4];
       let hasEven = if xs.any(x => x % 2 == 0) => "yes" else => "no";
 
-      // Capturing 'this' inside a class method lambda
-      class Scaler {
+      // Capturing 'this' inside a struct method lambda
+      struct Scaler {
         let k: Int = 3;
         func scale(nums: List<Int>): List<Int> => nums.map(n => n * this.k);
       }

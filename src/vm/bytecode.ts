@@ -96,18 +96,20 @@ export enum OpCode {
   ITER_INIT,          // []                    pop iterable -> push Iterator
   ITER_NEXT,          // [u16 jumpOffset]      peek Iterator -> push next OR jump if done
 
-  // Functions and classes
+  // Functions and structs
   CLOSURE,            // [u16 protoIdx]        push Function capturing upvalues
   CALL,               // [u8 argCount]         call callee with argCount args
   RETURN,             // []                    return top of stack from current frame
-  CLASS,              // [u16 nameIdx]         push new Class
-  INHERIT,            // []                    attach superclass (peek(1)) to subclass (peek(0))
-  METHOD,             // [u16 nameIdx]         pop fn -> attach to class at peek(0)
-  FIELD_INIT,         // [u16 protoIdx]        attach field initializer proto to class at peek(0)
-  GET_PROP,           // [u16 nameIdx]         pop obj -> push field / bound method / builtin prop
+  CLONE,              // []                    pop val -> push cloneValue(val)
+  STRUCT,             // [u16 nameIdx]         push new Struct
+  TRAIT,              // [u16 nameIdx]         push new Trait
+  ATTACH_TRAIT,       // [u16 traitNameIdx]    attach trait name to Struct at peek(0)
+  METHOD,             // [u16 nameIdx]         pop fn -> attach instance method to Struct at peek(0)
+  STATIC_METHOD,      // [u16 nameIdx]         pop fn -> attach static method to Struct at peek(0)
+  FIELD_INIT,         // [u16 protoIdx]        attach field initializer proto to Struct at peek(0)
+  GET_PROP,           // [u16 nameIdx]         pop obj -> push field / bound method / static / builtin
   SET_PROP,           // [u16 nameIdx]         pop val, obj -> obj.name = val, push val
-  GET_SUPER,          // [u16 nameIdx]         pop superClass, receiver -> push bound/invoked super method
-  CONSTRUCT,          // [u16 initNameIdx, u8 argc] pop args, Class -> instantiate + run init
+  CONSTRUCT,          // [u16 initNameIdx, u8 argc] pop args, Struct -> instantiate + run init
   INVOKE,             // [u16 nameIdx, u8 argc] invoke obj.name(args...) directly
   IMPORT_BUILTIN,     // [u16 modNameIdx]      load built-in module symbols into globals
 }
@@ -204,13 +206,15 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.CLOSURE]: { name: "CLOSURE", operands: "const16" },
   [OpCode.CALL]: { name: "CALL", operands: "u8" },
   [OpCode.RETURN]: { name: "RETURN", operands: "none" },
-  [OpCode.CLASS]: { name: "CLASS", operands: "const16" },
-  [OpCode.INHERIT]: { name: "INHERIT", operands: "none" },
+  [OpCode.CLONE]: { name: "CLONE", operands: "none" },
+  [OpCode.STRUCT]: { name: "STRUCT", operands: "const16" },
+  [OpCode.TRAIT]: { name: "TRAIT", operands: "const16" },
+  [OpCode.ATTACH_TRAIT]: { name: "ATTACH_TRAIT", operands: "const16" },
   [OpCode.METHOD]: { name: "METHOD", operands: "const16" },
+  [OpCode.STATIC_METHOD]: { name: "STATIC_METHOD", operands: "const16" },
   [OpCode.FIELD_INIT]: { name: "FIELD_INIT", operands: "const16" },
   [OpCode.GET_PROP]: { name: "GET_PROP", operands: "const16" },
   [OpCode.SET_PROP]: { name: "SET_PROP", operands: "const16" },
-  [OpCode.GET_SUPER]: { name: "GET_SUPER", operands: "const16" },
   [OpCode.CONSTRUCT]: { name: "CONSTRUCT", operands: "const16_u8" },
   [OpCode.INVOKE]: { name: "INVOKE", operands: "const16_u8" },
   [OpCode.IMPORT_BUILTIN]: { name: "IMPORT_BUILTIN", operands: "const16" },

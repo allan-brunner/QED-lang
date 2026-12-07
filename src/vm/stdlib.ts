@@ -24,7 +24,7 @@ import {
   commonNumericKind,
   compareOrdered,
 } from "./ops.js";
-import { FunctionProto, NativeFn, QClass, QValue, V } from "./value.js";
+import { FunctionProto, NativeFn, QStruct, QValue, V } from "./value.js";
 import { loadAnalysisModule } from "./analysis.js";
 import { PlotCallback, loadPlotModule } from "./plot.js";
 import { solveLinearReal } from "./solver.js";
@@ -175,24 +175,21 @@ export function registerBuiltinErrors(globals: Map<string, QValue>): void {
   const init0: QValue = { kind: "Function", proto: makeErrorInitProto(false), upvalues: [] };
   const init1: QValue = { kind: "Function", proto: makeErrorInitProto(true), upvalues: [] };
 
-  const errorClass: QClass = {
-    name: "Error",
-    fieldInit,
-    methods: new Map<string, QValue>([
-      ["init$()", init0],
-      ["init$(String)", init1],
-    ]),
-  };
-
-  globals.set("Error", { kind: "Class", klass: errorClass });
+  globals.set("Error", { kind: "Trait", name: "Error" });
 
   for (const name of ["MathError", "BoundsError", "ValueError"]) {
-    const sub: QClass = {
+    const struct: QStruct = {
       name,
-      parent: errorClass,
-      methods: new Map(),
+      traits: new Set(["Error"]),
+      fieldInit,
+      methods: new Map<string, QValue>([
+        ["init$()", init0],
+        ["init$(String)", init1],
+      ]),
+      staticFields: new Map(),
+      staticMethods: new Map(),
     };
-    globals.set(name, { kind: "Class", klass: sub });
+    globals.set(name, { kind: "Struct", struct });
   }
 }
 
