@@ -17,6 +17,48 @@ export interface CatchArm {
   readonly token: Token;
 }
 
+export interface FieldPattern {
+  readonly field: Token;
+  readonly pattern: Pattern;
+}
+
+export type Pattern =
+  | { readonly kind: "WildcardPat"; readonly token: Token }
+  | { readonly kind: "LiteralPat"; readonly expr: Expr; readonly token: Token }
+  | { readonly kind: "BindingPat"; readonly name: Token; readonly token: Token }
+  | {
+    readonly kind: "TypedPat";
+    readonly binding?: Token;
+    readonly typeAnnotation: TypeNode;
+    readonly token: Token;
+  }
+  | { readonly kind: "SomePat"; readonly inner: Pattern; readonly token: Token }
+  | {
+    readonly kind: "StructPat";
+    readonly typeName: Token;
+    readonly fields: readonly FieldPattern[];
+    readonly token: Token;
+  }
+  | {
+    readonly kind: "EnumPat";
+    readonly enumName: Token;
+    readonly variant: Token;
+    readonly fields: readonly FieldPattern[];
+    readonly hasBraces: boolean;
+    readonly token: Token;
+  }
+  | {
+    readonly kind: "OrPat";
+    readonly patterns: readonly Pattern[];
+    readonly token: Token;
+  };
+
+export interface MatchArm {
+  readonly pattern: Pattern;
+  readonly guard?: Expr;
+  readonly success: Expr;
+}
+
 export interface TraitMethodSig {
   readonly docComment?: string;
   readonly identifier: Token;
@@ -159,7 +201,12 @@ export type Expr =
   | { readonly kind: "If"; readonly condition: Expr; readonly success: Expr; readonly fail?: Expr; readonly token: Token }
   | { readonly kind: "While"; readonly condition: Expr; readonly block: Expr; readonly token: Token }
   | { readonly kind: "For"; readonly identifier: Token; readonly expr: Expr; readonly block: Expr; readonly token: Token }
-  | { readonly kind: "Match"; readonly expr: Expr; readonly arms: readonly { readonly patterns: readonly Expr[]; readonly success: Expr }[]; readonly token: Token }
+  | {
+    readonly kind: "Match";
+    readonly expr: Expr;
+    readonly arms: readonly MatchArm[];
+    readonly token: Token;
+  }
   | { readonly kind: "Try"; readonly body: Expr; readonly catches: readonly CatchArm[]; readonly finallyBlock?: Expr; readonly token: Token }
   | {
     readonly kind: "Lambda";

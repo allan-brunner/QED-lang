@@ -104,6 +104,8 @@ export enum OpCode {
   TRAIT,              // [u16 nameIdx]         push new Trait
   ENUM,               // [u16 nameIdx]                  push new Enum
   BUILD_ENUM,         // [u16 variantIdx, u8 fieldCount] pop fieldCount*(key, val), Enum -> push EnumValue
+  IS_VARIANT,         // [u16 variantIdx]               pop Enum, val -> push Boolean
+  GET_VARIANT_FIELD,  // [u16 fieldIdx]                 pop EnumValue -> push field value
   ATTACH_TRAIT,       // [u16 traitNameIdx]             attach trait name to Struct/Enum at peek(0)
   METHOD,             // [u16 nameIdx]                  pop fn -> attach instance method to Struct/Enum at peek(0)
   STATIC_METHOD,      // [u16 nameIdx]                  pop fn -> attach static method to Struct/Enum at peek(0)
@@ -219,6 +221,8 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.CONSTRUCT]: { name: "CONSTRUCT", operands: "const16_u8" },
   [OpCode.ENUM]: { name: "ENUM", operands: "const16" },
   [OpCode.BUILD_ENUM]: { name: "BUILD_ENUM", operands: "const16_u8" },
+  [OpCode.IS_VARIANT]: { name: "IS_VARIANT", operands: "const16" },
+  [OpCode.GET_VARIANT_FIELD]: { name: "GET_VARIANT_FIELD", operands: "const16" },
   [OpCode.INVOKE]: { name: "INVOKE", operands: "const16_u8" },
   [OpCode.IMPORT_BUILTIN]: { name: "IMPORT_BUILTIN", operands: "const16" },
 }

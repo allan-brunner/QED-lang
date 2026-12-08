@@ -503,6 +503,33 @@ export class VM {
             break;
           }
 
+          case OpCode.IS_VARIANT: {
+            const variant = readStringConst();
+            const target = this.pop(loc);
+            const val = this.pop(loc);
+            const match =
+              target.kind === "Enum" &&
+              val.kind === "EnumValue" &&
+              val.enumType === target.enumType &&
+              val.variant === variant;
+            this.stack.push(V.bool(match));
+            break;
+          }
+
+          case OpCode.GET_VARIANT_FIELD: {
+            const fieldName = readStringConst();
+            const val = this.pop(loc);
+            if (val.kind !== "EnumValue" || !val.fields.has(fieldName)) {
+              throw new RuntimeError(
+                `Corrupt bytecode: variant field '${fieldName}' not found on '${val.kind}'.`,
+                loc,
+                "Fatal"
+              );
+            }
+            this.stack.push(val.fields.get(fieldName)!);
+            break;
+          }
+
           case OpCode.ATTACH_TRAIT: {
             const traitName = readStringConst();
             const targetVal = this.peek(0, loc);

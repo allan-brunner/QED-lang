@@ -231,4 +231,35 @@ describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
     expect(instLabels).toContain("label");
     expect(instLabels).not.toContain("helper");
   });
+
+  it("resolves hover types for pattern-bound variables, narrowed 'as' bindings, and enum fields", () => {
+    const code = [
+      `trait Item { func getValue: Int; }`,
+      `struct Object2 : Item {`,
+      `  public const v: Int;`,
+      `  func init(v: Int) { this.v = v; }`,
+      `  func getValue: Int => this.v;`,
+      `}`,
+      `struct Object1 {`,
+      `  public const sub02: Item;`,
+      `  func init(sub02: Item) { this.sub02 = sub02; }`,
+      `}`,
+      `let o = Object1(Object2(7));`,
+      `let res = match o {`,
+      `  Object1 { sub02 as s: Object2 } => s.getValue,`,
+      `  Object1 { sub02 } => sub02.getValue,`,
+      `};`,
+    ].join("\n");
+
+    // Hover on narrowed binding `s` in pattern and inside arm body
+    const hAlias = getHover(code, 13, 22);
+    expect(hAlias?.signature).toBe("const s: Object2");
+
+    const hBodyUse = getHover(code, 13, 38);
+    expect(hBodyUse?.signature).toBe("const s: Object2");
+
+    // Hover on shorthand bound variable `sub02` in arm body
+    const hShorthandUse = getHover(code, 14, 24);
+    expect(hShorthandUse?.signature).toBe("const sub02: Item");
+  });
 });

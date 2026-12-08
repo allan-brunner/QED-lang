@@ -1,4 +1,4 @@
-import { Expr, Stmt, TypeNode, AssignTarget, Visibility } from "./ast.js";
+import { Expr, Stmt, TypeNode, AssignTarget, Visibility, Pattern, MatchArm } from "./ast.js";
 import { Token, TokenType } from "./token.js";
 import { FuncOverload, Scope, SymbolEntry } from "./scope.js";
 import { Type, Types, commonType, isAssignable, isThrowsCompatible, isInteger, isNumeric, isOrdered, isOrderedNumeric, mangleFuncName, optionalOf, paramsEqual, promoteInteger, promoteNumeric, typeEquals, typeToString, unwrapOptional, NumericPrimitiveName, isRepresentationSubtype } from "./types.js";
@@ -3475,26 +3475,36 @@ export class TypeChecker {
         if (expr.arms.length === 0) return Types.Void;
 
         let resultType: Type | undefined;
-
         const armResults: Array<{ expr: Expr; type: Type }> = [];
 
         for (const arm of expr.arms) {
-          for (const pat of arm.patterns) {
-            if (pat.kind === "Wildcard") {
-              this.exprTypes.set(pat, subjectType);
-              continue;
+          const bindings = new Map<string, { readonly type: Type; readonly token: Token }>();
+          this.checkPattern(arm.pattern, subjectType, bindings, false);
+
+          const prevScope = this.scope;
+          this.scope = new Scope(prevScope);
+          let armType: Type;
+          try {
+            for (const [bName, bInfo] of bindings) {
+              this.scope.define(bName, { type: bInfo.type, isConst: true });
+              this.recordHover(bInfo.token, "const", `const ${bName}: ${typeToString(bInfo.type)}`);
             }
 
-            const patType = this.checkExpr(pat, subjectType);
-            if (!isAssignable(patType, subjectType, this.conformsTo)) {
-              throw new TypeCheckError(
-                `Pattern of type '${typeToString(patType)}' cannot match value of type '${typeToString(subjectType)}'.`,
-                expr.token
-              );
+            if (arm.guard) {
+              const guardType = this.checkExpr(arm.guard, Types.Boolean);
+              if (!isAssignable(guardType, Types.Boolean, this.conformsTo)) {
+                throw new TypeCheckError(
+                  `Match guard must be Boolean, got '${typeToString(guardType)}'.`,
+                  arm.pattern.token
+                );
+              }
             }
+
+            armType = this.checkExpr(arm.success, expected);
+          } finally {
+            this.scope = prevScope;
           }
 
-          const armType = this.checkExpr(arm.success, expected);
           armResults.push({ expr: arm.success, type: armType });
           if (!resultType) {
             resultType = armType;
@@ -3512,8 +3522,8 @@ export class TypeChecker {
 
         if (!resultType) return Types.Void;
 
-        const exhaustive = this.isMatchExhaustive(subjectType, expr.arms);
-        if (!exhaustive) {
+        const missingDesc = this.findMissingMatchCases(subjectType, expr.arms);
+        if (missingDesc !== undefined) {
           if (
             resultType.kind === "Primitive" &&
             (resultType.name === "Void" || resultType.name === "Never")
@@ -3521,7 +3531,7 @@ export class TypeChecker {
             return Types.Void;
           }
           throw new TypeCheckError(
-            "Non-exhaustive 'match' expression producing a value; add a wildcard '_' arm.",
+            `Non-exhaustive 'match' expression (${missingDesc}); handle all cases or add a '_' arm.`,
             expr.token
           );
         }
@@ -3812,50 +3822,371 @@ export class TypeChecker {
     );
   }
 
-  private isMatchExhaustive(
+  private checkPattern(
+    pat: Pattern,
     subjectType: Type,
-    arms: readonly { readonly patterns: readonly Expr[]; readonly success: Expr }[]
-  ): boolean {
-    let hasTrue = false;
-    let hasFalse = false;
-
-    for (const arm of arms) {
-      for (const pat of arm.patterns) {
-        if (pat.kind === "Wildcard") return true;
-        if (pat.kind === "BooleanLit") {
-          if (pat.value) hasTrue = true;
-          else hasFalse = true;
-        }
+    bindings: Map<string, { readonly type: Type; readonly token: Token }>,
+    inOrPat: boolean
+  ): void {
+    const bindVar = (tok: Token, type: Type): void => {
+      if (inOrPat) {
+        throw new TypeCheckError(
+          `Variable binding '${tok.lexeme}' is not allowed inside '|' or-patterns.`,
+          tok
+        );
       }
+      if (bindings.has(tok.lexeme)) {
+        throw new TypeCheckError(`Duplicate pattern binding '${tok.lexeme}' in match arm.`, tok);
+      }
+      bindings.set(tok.lexeme, { type, token: tok });
+    };
+
+    switch (pat.kind) {
+      case "WildcardPat":
+        return;
+
+      case "LiteralPat": {
+        const litType = this.checkExpr(pat.expr, subjectType);
+        if (!isAssignable(litType, subjectType, this.conformsTo)) {
+          throw new TypeCheckError(
+            `Pattern of type '${typeToString(litType)}' cannot match value of type '${typeToString(subjectType)}'.`,
+            pat.token
+          );
+        }
+        return;
+      }
+
+      case "BindingPat": {
+        const name = pat.name.lexeme;
+        if (this.structs.has(name) || this.traits.has(name) || this.enums.has(name)) {
+          const hint = this.enums.has(name)
+            ? `'${name}.Variant'`
+            : `'_: ${name}' or '${name} {}'`;
+          throw new TypeCheckError(
+            `Cannot bind variable '${name}' because it names a type; use ${hint} instead.`,
+            pat.name
+          );
+        }
+        bindVar(pat.name, subjectType);
+        return;
+      }
+
+      case "TypedPat": {
+        const targetType = this.resolveTypeNode(pat.typeAnnotation);
+        const compatible =
+          typeEquals(targetType, subjectType) ||
+          (subjectType.kind === "Trait" &&
+            ((targetType.kind === "Struct" && this.conformsTo(targetType.name, subjectType.name)) ||
+              (targetType.kind === "Enum" && this.conformsTo(targetType.name, subjectType.name)) ||
+              targetType.kind === "Trait")) ||
+          ((subjectType.kind === "Struct" || subjectType.kind === "Enum") &&
+            targetType.kind === "Trait" &&
+            this.conformsTo(subjectType.name, targetType.name));
+
+        if (!compatible) {
+          const hint =
+            subjectType.kind === "Optional"
+              ? ` Unwrap the optional with 'Some(...: ${typeToString(targetType)})'.`
+              : "";
+          throw new TypeCheckError(
+            `Type pattern ':${typeToString(targetType)}' cannot match value of type '${typeToString(subjectType)}'.${hint}`,
+            pat.token
+          );
+        }
+
+        if (pat.binding) bindVar(pat.binding, targetType);
+        return;
+      }
+
+      case "SomePat": {
+        if (subjectType.kind !== "Optional") {
+          throw new TypeCheckError(
+            `Pattern 'Some(...)' can only match an Optional type, got '${typeToString(subjectType)}'.`,
+            pat.token
+          );
+        }
+        this.checkPattern(pat.inner, subjectType.inner, bindings, inOrPat);
+        return;
+      }
+
+      case "StructPat": {
+        const typeName = pat.typeName.lexeme;
+        if (this.enums.has(typeName)) {
+          throw new TypeCheckError(
+            `Use '${typeName}.Variant { ... }' to destructure enum '${typeName}'.`,
+            pat.typeName
+          );
+        }
+        const st = this.structs.get(typeName);
+        const tr = this.traits.get(typeName);
+        if (!st && !tr) {
+          throw new TypeCheckError(`Unknown struct or trait '${typeName}' in pattern.`, pat.typeName);
+        }
+
+        if (st) {
+          const ok =
+            (subjectType.kind === "Struct" && subjectType.name === st.name) ||
+            (subjectType.kind === "Trait" && this.conformsTo(st.name, subjectType.name));
+          if (!ok) {
+            throw new TypeCheckError(
+              `Struct pattern '${st.name}' cannot match value of type '${typeToString(subjectType)}'.`,
+              pat.typeName
+            );
+          }
+          const trStr = st.directTraits.length > 0 ? ` : ${st.directTraits.join(", ")}` : "";
+          this.recordHover(pat.typeName, "struct", `struct ${st.name}${trStr}`, st.doc);
+        } else if (tr) {
+          const ok =
+            subjectType.kind === "Trait" ||
+            ((subjectType.kind === "Struct" || subjectType.kind === "Enum") &&
+              this.conformsTo(subjectType.name, tr.name));
+          if (!ok) {
+            throw new TypeCheckError(
+              `Trait pattern '${tr.name}' cannot match value of type '${typeToString(subjectType)}'.`,
+              pat.typeName
+            );
+          }
+          this.recordHover(pat.typeName, "trait", `trait ${tr.name}`, tr.doc);
+        }
+
+        const seen = new Set<string>();
+        for (const fp of pat.fields) {
+          const prop = fp.field.lexeme;
+          if (seen.has(prop)) {
+            throw new TypeCheckError(`Duplicate field '${prop}' in '${typeName}' pattern.`, fp.field);
+          }
+          seen.add(prop);
+
+          let fieldType: Type | undefined;
+          if (st) {
+            const field = st.fields.get(prop);
+            if (field) {
+              this.assertMemberAccessible(field.getVisibility, st.name, "field", prop, fp.field);
+              fieldType = field.type;
+              this.recordHover(
+                fp.field,
+                "field",
+                `${this.visPrefix(field.getVisibility)}${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`,
+                field.doc
+              );
+            } else {
+              const getter = (st.methods.get(prop) ?? []).find((m) => !m.hasParens && !m.isMutating);
+              if (getter) {
+                this.assertMemberAccessible(getter.visibility, st.name, "method", prop, fp.field);
+                if (getter.returnType === undefined) {
+                  throw new TypeCheckError(
+                    `Getter '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
+                    fp.field
+                  );
+                }
+                if (getter.throwsType) this.recordThrownError(getter.throwsType, fp.field);
+                fieldType = getter.returnType;
+                this.recordHover(fp.field, "method", this.formatOverloadSig(`${st.name}.${prop}`, getter), getter.doc);
+              }
+            }
+          } else if (tr) {
+            const getter = this.lookupTraitMethods(tr.name, prop).find((m) => !m.hasParens && !m.isMutating);
+            if (getter) {
+              if (getter.throwsType) this.recordThrownError(getter.throwsType, fp.field);
+              fieldType = getter.returnType!;
+              this.recordHover(fp.field, "method", this.formatOverloadSig(`${tr.name}.${prop}`, getter), getter.doc);
+            }
+          }
+
+          if (!fieldType) {
+            throw new TypeCheckError(
+              `${st ? "Struct" : "Trait"} '${typeName}' has no readable field or getter '${prop}'.`,
+              fp.field
+            );
+          }
+
+          this.checkPattern(fp.pattern, fieldType, bindings, inOrPat);
+        }
+        return;
+      }
+
+      case "EnumPat": {
+        const enumName = pat.enumName.lexeme;
+        const varName = pat.variant.lexeme;
+        const en = this.enums.get(enumName);
+        if (!en) {
+          throw new TypeCheckError(`Unknown enum '${enumName}' in pattern.`, pat.enumName);
+        }
+        const ok =
+          (subjectType.kind === "Enum" && subjectType.name === enumName) ||
+          (subjectType.kind === "Trait" && this.conformsTo(enumName, subjectType.name));
+        if (!ok) {
+          throw new TypeCheckError(
+            `Enum pattern '${enumName}.${varName}' cannot match value of type '${typeToString(subjectType)}'.`,
+            pat.enumName
+          );
+        }
+        const variant = en.variants.get(varName);
+        if (!variant) {
+          throw new TypeCheckError(`Enum '${enumName}' has no variant '${varName}'.`, pat.variant);
+        }
+        if (!variant.hasFields && pat.hasBraces) {
+          throw new TypeCheckError(
+            `Unit variant '${enumName}.${varName}' has no fields; omit '{}'.`,
+            pat.variant
+          );
+        }
+        if (variant.hasFields && !pat.hasBraces) {
+          throw new TypeCheckError(
+            `Payload variant '${enumName}.${varName}' requires '{ ... }' (use '${enumName}.${varName} {}' to ignore fields).`,
+            pat.variant
+          );
+        }
+        this.recordHover(pat.enumName, "enum", `enum ${en.name}`, en.doc);
+        this.recordHover(pat.variant, "field", `${en.name}.${varName}`, variant.doc);
+
+        const seen = new Set<string>();
+        for (const fp of pat.fields) {
+          const prop = fp.field.lexeme;
+          if (seen.has(prop)) {
+            throw new TypeCheckError(`Duplicate field '${prop}' in '${enumName}.${varName}' pattern.`, fp.field);
+          }
+          seen.add(prop);
+          const fInfo = variant.fields.get(prop);
+          if (!fInfo) {
+            throw new TypeCheckError(`Variant '${enumName}.${varName}' has no field '${prop}'.`, fp.field);
+          }
+          this.recordHover(fp.field, "field", `${enumName}.${varName}.${prop}: ${typeToString(fInfo.type)}`);
+          this.checkPattern(fp.pattern, fInfo.type, bindings, inOrPat);
+        }
+        return;
+      }
+
+      case "OrPat": {
+        for (const sub of pat.patterns) {
+          this.checkPattern(sub, subjectType, bindings, true);
+        }
+        return;
+      }
+    }
+  }
+
+  private isPatternIrrefutable(pat: Pattern, subjectType: Type): boolean {
+    switch (pat.kind) {
+      case "WildcardPat":
+      case "BindingPat":
+        return true;
+
+      case "TypedPat": {
+        const targetType = this.resolveTypeNode(pat.typeAnnotation);
+        return isRepresentationSubtype(subjectType, targetType, this.conformsTo);
+      }
+
+      case "StructPat": {
+        const typeName = pat.typeName.lexeme;
+        const st = this.structs.get(typeName);
+        if (!st) {
+          const tr = this.traits.get(typeName);
+          if (!tr) return false;
+          const coversType =
+            (subjectType.kind === "Trait" || subjectType.kind === "Struct" || subjectType.kind === "Enum") &&
+            this.conformsTo(subjectType.name, tr.name);
+          if (!coversType) return false;
+          return pat.fields.every((fp) => {
+            const getter = this.lookupTraitMethods(tr.name, fp.field.lexeme).find((m) => !m.hasParens && !m.isMutating);
+            return getter?.returnType !== undefined && this.isPatternIrrefutable(fp.pattern, getter.returnType);
+          });
+        }
+        if (subjectType.kind !== "Struct" || subjectType.name !== st.name) return false;
+        return pat.fields.every((fp) => {
+          const field = st.fields.get(fp.field.lexeme);
+          const fType =
+            field?.type ??
+            (st.methods.get(fp.field.lexeme) ?? []).find((m) => !m.hasParens && !m.isMutating)?.returnType;
+          return fType !== undefined && this.isPatternIrrefutable(fp.pattern, fType);
+        });
+      }
+
+      case "OrPat":
+        return pat.patterns.some((p) => this.isPatternIrrefutable(p, subjectType));
+
+      default:
+        return false;
+    }
+  }
+
+  private flattenOrPatterns(pats: readonly Pattern[]): Pattern[] {
+    const out: Pattern[] = [];
+    const visit = (p: Pattern) => {
+      if (p.kind === "OrPat") {
+        for (const sub of p.patterns) visit(sub);
+      } else {
+        out.push(p);
+      }
+    };
+    for (const p of pats) visit(p);
+    return out;
+  }
+
+  private findMissingInPatterns(subjectType: Type, rawPats: readonly Pattern[]): string | undefined {
+    const pats = this.flattenOrPatterns(rawPats);
+
+    if (pats.some((p) => this.isPatternIrrefutable(p, subjectType))) {
+      return undefined;
+    }
+
+    if (subjectType.kind === "Primitive" && subjectType.name === "Boolean") {
+      const hasTrue = pats.some((p) => p.kind === "LiteralPat" && p.expr.kind === "BooleanLit" && p.expr.value);
+      const hasFalse = pats.some((p) => p.kind === "LiteralPat" && p.expr.kind === "BooleanLit" && !p.expr.value);
+      if (hasTrue && hasFalse) return undefined;
+      return !hasTrue && !hasFalse ? "missing 'true' and 'false'" : !hasTrue ? "missing 'true'" : "missing 'false'";
+    }
+
+    if (subjectType.kind === "Optional") {
+      const hasNone = pats.some((p) => p.kind === "LiteralPat" && p.expr.kind === "NoneLit");
+      const someInners = pats
+        .filter((p): p is Extract<Pattern, { kind: "SomePat" }> => p.kind === "SomePat")
+        .map((p) => p.inner);
+      const missingSome =
+        someInners.length === 0
+          ? "missing 'Some(...)'"
+          : this.findMissingInPatterns(subjectType.inner, someInners);
+
+      if (hasNone && missingSome === undefined) return undefined;
+      if (!hasNone && missingSome !== undefined) return "missing 'None' and 'Some(...)'";
+      return !hasNone ? "missing 'None'" : `in 'Some(...)': ${missingSome}`;
     }
 
     if (subjectType.kind === "Enum") {
       const en = this.enums.get(subjectType.name);
-      if (!en || en.variants.size === 0) return false;
-      const matched = new Set<string>();
-      for (const arm of arms) {
-        for (const pat of arm.patterns) {
-          if (
-            pat.kind === "MemberAccess" &&
-            pat.object.kind === "Identifier" &&
-            pat.object.name === en.name
-          ) {
-            matched.add(pat.name.lexeme);
-          }
+      if (!en || en.variants.size === 0) return `no cases covered for '${subjectType.name}'`;
+
+      const missing: string[] = [];
+      for (const [vName, vInfo] of en.variants) {
+        const matching = pats.filter(
+          (p): p is Extract<Pattern, { kind: "EnumPat" }> =>
+            p.kind === "EnumPat" && p.enumName.lexeme === en.name && p.variant.lexeme === vName
+        );
+        if (matching.length === 0) {
+          missing.push(`${en.name}.${vName}`);
+          continue;
+        }
+        if (vInfo.hasFields) {
+          const fullyCovered = matching.some((m) =>
+            m.fields.every((fp) => {
+              const fInfo = vInfo.fields.get(fp.field.lexeme);
+              return fInfo !== undefined && this.isPatternIrrefutable(fp.pattern, fInfo.type);
+            })
+          );
+          if (!fullyCovered) missing.push(`${en.name}.${vName}`);
         }
       }
-      for (const [vName, v] of en.variants) {
-        if (v.hasFields || !matched.has(vName)) return false;
-      }
-      return true;
+
+      if (missing.length === 0) return undefined;
+      return `missing variant(s): ${missing.join(", ")}`;
     }
 
-    return (
-      subjectType.kind === "Primitive" &&
-      subjectType.name === "Boolean" &&
-      hasTrue &&
-      hasFalse
-    );
+    return `not all cases of '${typeToString(subjectType)}' are covered`;
+  }
+
+  private findMissingMatchCases(subjectType: Type, arms: readonly MatchArm[]): string | undefined {
+    const unguarded = arms.filter((a) => !a.guard).map((a) => a.pattern);
+    return this.findMissingInPatterns(subjectType, unguarded);
   }
 
   private isAtLeastAsSpecific(a: FuncOverload, b: FuncOverload): boolean {

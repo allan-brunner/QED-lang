@@ -841,3 +841,151 @@ describe("VM & Compiler - Tagged Enums", () => {
     });
   });
 });
+
+describe("VM & Compiler - Pattern Matching", () => {
+  it("executes struct/trait destructuring with 'as' type narrowing, nested structs, Some/None, and if guards", () => {
+    const { vm } = runQED(`
+      import "math";
+
+      trait ValueHolder { func getValue: Int; }
+
+      struct Object2 : ValueHolder {
+        public const val: Int;
+        func init(v: Int) { this.val = v; }
+        func getValue: Int => this.val;
+      }
+
+      struct Fallback : ValueHolder {
+        public const val: Int;
+        func init(v: Int) { this.val = v; }
+        func getValue: Int => this.val;
+      }
+
+      trait Wrapper {}
+
+      struct Object1 : Wrapper {
+        public const sub02: ValueHolder;
+        public const tag: String;
+        func init(sub02: ValueHolder, tag: String) {
+          this.sub02 = sub02;
+          this.tag = tag;
+        }
+      }
+
+      func extract(o: Wrapper): Int => match o {
+        Object1 { sub02 as s: Object2, tag: "double" } => s.getValue * 2,
+        Object1 { sub02 as s: Object2 } => s.getValue + 13,
+        Object1 { sub02: Fallback { val } } if val > 10 => val,
+        Object1 { sub02 } => sub02.getValue - 1,
+        _ => -1,
+      };
+
+      let r1 = extract(Object1(Object2(29), "normal"));  // 29 + 13 = 42
+      let r2 = extract(Object1(Object2(10), "double"));  // 10 * 2 = 20
+      let r3 = extract(Object1(Fallback(25), "other"));  // 25 (guard true)
+      let r4 = extract(Object1(Fallback(5), "other"));   // 5 - 1 = 4 (guard false -> next arm)
+
+      // Optional Some / None + approximate equality math guard
+      func classifyAngle(opt: Double?): String => match opt {
+        None => "missing",
+        Some(θ) if θ ~= 0 => "zero",
+        Some(θ) if θ ~= π => "half-turn",
+        Some(θ) if θ > 0 => "positive",
+        Some(_) => "negative",
+      };
+
+      let a1 = classifyAngle(None);
+      let a2 = classifyAngle(3.141592653589793);
+      let a3 = classifyAngle(-1.5);
+    `);
+
+    expect(vm.getGlobal("r1")).toEqual({ kind: "Int", value: 42 });
+    expect(vm.getGlobal("r2")).toEqual({ kind: "Int", value: 20 });
+    expect(vm.getGlobal("r3")).toEqual({ kind: "Int", value: 25 });
+    expect(vm.getGlobal("r4")).toEqual({ kind: "Int", value: 4 });
+    expect(vm.getGlobal("a1")).toEqual({ kind: "String", value: "missing" });
+    expect(vm.getGlobal("a2")).toEqual({ kind: "String", value: "half-turn" });
+    expect(vm.getGlobal("a3")).toEqual({ kind: "String", value: "negative" });
+  });
+
+  it("evaluates, simplifies, and symbolically differentiates a recursive enum Expr AST", () => {
+    const { vm } = runQED(`
+      enum Expr {
+        Lit { value: Double },
+        Var { name: String },
+        Binary { op: String, left: Expr, right: Expr },
+      }
+
+      func eval(e: Expr, x: Double): Double => match e {
+        Expr.Lit { value } => value,
+        Expr.Var { name } if name == "x" => x,
+        Expr.Var {} => 0.0,
+        Expr.Binary { op: "+", left, right } => eval(left, x) + eval(right, x),
+        Expr.Binary { op: "-", left, right } => eval(left, x) - eval(right, x),
+        Expr.Binary { op: "*", left, right } => eval(left, x) * eval(right, x),
+        Expr.Binary {} => 0.0,
+      };
+
+      func simplify(e: Expr): Expr => match e {
+        Expr.Binary { op, left, right } => {
+          let node = Expr.Binary { op: op, left: simplify(left), right: simplify(right) };
+          match node {
+            Expr.Binary { op: "+", left: Expr.Lit { value as a }, right: Expr.Lit { value as b } } => Expr.Lit { value: a + b },
+            Expr.Binary { op: "*", left: Expr.Lit { value as a }, right: Expr.Lit { value as b } } => Expr.Lit { value: a * b },
+            Expr.Binary { op: "+", left: Expr.Lit { value }, right } if value ~= 0 => right,
+            Expr.Binary { op: "+", left, right: Expr.Lit { value } } if value ~= 0 => left,
+            Expr.Binary { op: "*", left: Expr.Lit { value }, right: _ } if value ~= 0 => Expr.Lit { value: 0.0 },
+            Expr.Binary { op: "*", left: _, right: Expr.Lit { value } } if value ~= 0 => Expr.Lit { value: 0.0 },
+            Expr.Binary { op: "*", left: Expr.Lit { value }, right } if value ~= 1 => right,
+            Expr.Binary { op: "*", left, right: Expr.Lit { value } } if value ~= 1 => left,
+            other => other,
+          }
+        },
+        leaf => leaf,
+      };
+
+      func diffSym(e: Expr, v: String): Expr => match e {
+        Expr.Lit {} => Expr.Lit { value: 0.0 },
+        Expr.Var { name } if name == v => Expr.Lit { value: 1.0 },
+        Expr.Var {} => Expr.Lit { value: 0.0 },
+        Expr.Binary { op: "+", left, right } =>
+          Expr.Binary { op: "+", left: diffSym(left, v), right: diffSym(right, v) },
+        Expr.Binary { op: "*", left, right } =>
+          Expr.Binary {
+            op: "+",
+            left: Expr.Binary { op: "*", left: diffSym(left, v), right: right },
+            right: Expr.Binary { op: "*", left: left, right: diffSym(right, v) },
+          },
+        Expr.Binary {} => Expr.Lit { value: 0.0 },
+      };
+
+      // f(x) = x * x + 3 * x + 2  ->  f'(x) = (x + x) + 3
+      const xVar = Expr.Var { name: "x" };
+      const f = Expr.Binary {
+        op: "+",
+        left: Expr.Binary {
+          op: "+",
+          left: Expr.Binary { op: "*", left: xVar, right: xVar },
+          right: Expr.Binary { op: "*", left: Expr.Lit { value: 3.0 }, right: xVar },
+        },
+        right: Expr.Lit { value: 2.0 },
+      };
+
+      const df = simplify(diffSym(f, "x"));
+      let fAt4 = eval(f, 4.0);
+      let dfAt4 = eval(df, 4.0);
+
+      // Verify algebraic identity simplification: (0 + (1 * x)) -> x
+      const raw = Expr.Binary {
+        op: "+",
+        left: Expr.Lit { value: 0.0 },
+        right: Expr.Binary { op: "*", left: Expr.Lit { value: 1.0 }, right: xVar },
+      };
+      let simplifiedToVar = simplify(raw) == xVar;
+    `);
+
+    expect(vm.getGlobal("fAt4")).toEqual({ kind: "Double", value: 30 });
+    expect(vm.getGlobal("dfAt4")).toEqual({ kind: "Double", value: 11 });
+    expect(vm.getGlobal("simplifiedToVar")).toEqual({ kind: "Boolean", value: true });
+  });
+});

@@ -408,9 +408,9 @@ describe("Parser - Control Flow & Block Expressions", () => {
       kind: "Match",
       expr: { kind: "Identifier", name: "n" },
       arms: [
-        { patterns: [{ kind: "IntLit", value: 0n }], success: { kind: "IntLit", value: 1n } },
-        { patterns: [{ kind: "IntLit", value: 1n }, { kind: "IntLit", value: 2n }] },
-        { patterns: [{ kind: "Wildcard" }], success: { kind: "Block" } },
+        { pattern: { kind: "LiteralPat", expr: { kind: "IntLit", value: 0n } }, success: { kind: "IntLit", value: 1n } },
+        { pattern: { kind: "OrPat", patterns: [{ kind: "LiteralPat" }, { kind: "LiteralPat" }] } },
+        { pattern: { kind: "WildcardPat" }, success: { kind: "Block" } },
       ],
     });
   });
@@ -439,6 +439,80 @@ describe("Parser - Control Flow & Block Expressions", () => {
       kind: "Block",
       statements: [{ kind: "VarDecl", name: { lexeme: "x" } }],
       returnExpr: { kind: "If" },
+    });
+  });
+
+  it("parses named struct/enum patterns, 'as' aliases with types, Some/None, nested patterns, and if guards", () => {
+    const expr = parseExpr(`
+      match o {
+        Object1 { sub02 as s: Object2 } => s.getValue + 13,
+        Object1 { sub02: Object2 { v }, count as _: Int } if v > 0 => v,
+        Expr.Binary { op: "*" | "/", left: Expr.Lit { value }, right } if value ~= 0 => 0,
+        Expr.Zero => 0,
+        Some(x: Circle) => x.area,
+        _: TraitA => 1,
+        _ => -1,
+      }
+    `);
+
+    expect(expr).toMatchObject({
+      kind: "Match",
+      arms: [
+        {
+          pattern: {
+            kind: "StructPat",
+            typeName: { lexeme: "Object1" },
+            fields: [
+              {
+                field: { lexeme: "sub02" },
+                pattern: {
+                  kind: "TypedPat",
+                  binding: { lexeme: "s" },
+                  typeAnnotation: { kind: "NamedType", name: { lexeme: "Object2" } },
+                },
+              },
+            ],
+          },
+        },
+        {
+          pattern: {
+            kind: "StructPat",
+            fields: [
+              {
+                field: { lexeme: "sub02" },
+                pattern: {
+                  kind: "StructPat",
+                  typeName: { lexeme: "Object2" },
+                  fields: [{ field: { lexeme: "v" }, pattern: { kind: "BindingPat", name: { lexeme: "v" } } }],
+                },
+              },
+              {
+                field: { lexeme: "count" },
+                pattern: { kind: "TypedPat", typeAnnotation: { kind: "NamedType", name: { lexeme: "Int" } } },
+              },
+            ],
+          },
+          guard: { kind: "Binary", operator: { lexeme: ">" } },
+        },
+        {
+          pattern: {
+            kind: "EnumPat",
+            enumName: { lexeme: "Expr" },
+            variant: { lexeme: "Binary" },
+            hasBraces: true,
+            fields: [
+              { field: { lexeme: "op" }, pattern: { kind: "OrPat" } },
+              { field: { lexeme: "left" }, pattern: { kind: "EnumPat", variant: { lexeme: "Lit" } } },
+              { field: { lexeme: "right" }, pattern: { kind: "BindingPat", name: { lexeme: "right" } } },
+            ],
+          },
+          guard: { kind: "Binary", operator: { lexeme: "~=" } },
+        },
+        { pattern: { kind: "EnumPat", enumName: { lexeme: "Expr" }, variant: { lexeme: "Zero" }, hasBraces: false } },
+        { pattern: { kind: "SomePat", inner: { kind: "TypedPat", binding: { lexeme: "x" } } } },
+        { pattern: { kind: "TypedPat", typeAnnotation: { kind: "NamedType", name: { lexeme: "TraitA" } } } },
+        { pattern: { kind: "WildcardPat" } },
+      ],
     });
   });
 });
@@ -792,12 +866,15 @@ describe("Parser - Precedence, Control-Flow & Constructor Edge Cases", () => {
       kind: "Match",
       arms: [
         {
-          patterns: [
-            { kind: "Unary", operator: { lexeme: "-" }, operand: { value: 1n } },
-            { kind: "Unary", operator: { lexeme: "+" }, operand: { value: 1n } },
-          ],
+          pattern: {
+            kind: "OrPat",
+            patterns: [
+              { kind: "LiteralPat", expr: { kind: "Unary", operator: { lexeme: "-" }, operand: { value: 1n } } },
+              { kind: "LiteralPat", expr: { kind: "Unary", operator: { lexeme: "+" }, operand: { value: 1n } } },
+            ],
+          },
         },
-        { patterns: [{ kind: "Wildcard" }] },
+        { pattern: { kind: "WildcardPat" } },
       ],
     });
 

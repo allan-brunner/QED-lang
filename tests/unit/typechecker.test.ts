@@ -764,3 +764,124 @@ describe("TypeChecker - Tagged Enums", () => {
     `).diagnostics[0].message).toMatch(/only be used on struct values/);
   });
 });
+
+describe("TypeChecker - Pattern Matching & Exhaustiveness", () => {
+  it("checks struct/trait/enum destructuring, 'as' type narrowing, computed getters, Some/None, guards & exhaustiveness", () => {
+    expect(
+      check(`
+        trait Inner { func getValue: Int; }
+        struct Object2 : Inner {
+          public const v: Int;
+          func init(v: Int) { this.v = v; }
+          func getValue: Int => this.v;
+        }
+        struct Object1 {
+          public private(set) let sub02: Inner;
+          private let secret: Int = 9;
+          func init(sub02: Inner) { this.sub02 = sub02; }
+
+          // Inside Object1, private fields may be matched
+          func readSecret(): Int => match this {
+            Object1 { secret } => secret,
+          };
+        }
+
+        enum Expr {
+          Zero,
+          Lit { value: Double },
+          Binary { op: String, left: Expr, right: Expr },
+        }
+
+        let o = Object1(Object2(10));
+        // Exact struct pattern with all irrefutable sub-patterns is exhaustive without '_'
+        let r1: Int = match o {
+          Object1 { sub02 as s: Object2 } => s.getValue + 13,
+          Object1 { sub02 } => sub02.getValue,
+        };
+
+        // Computed trait getter in pattern
+        let item: Inner = Object2(5);
+        let r2: Int = match item {
+          Inner { getValue as val } if val > 0 => val,
+          _ => 0,
+        };
+
+        // Exhaustive Optional<Expr> with nested enum destructuring
+        let opt: Expr? = Expr.Lit { value: 2.0 };
+        let r3: Double = match opt {
+          None => 0.0,
+          Some(Expr.Zero) => 0.0,
+          Some(Expr.Lit { value }) => value,
+          Some(Expr.Binary { op: "+", left: Expr.Lit { value }, right: _ }) => value,
+          Some(Expr.Binary {}) => -1.0,
+        };
+      `).diagnostics
+    ).toEqual([]);
+  });
+
+  it("rejects non-exhaustive matches, guarded-only coverage, visibility leaks, duplicate/or bindings, and type mismatches", () => {
+    // Missing enum variant lists missing case
+    expect(check(`
+      enum E { A, B { x: Int }, C }
+      let e: E = E.A;
+      let r = match e { E.A => 1, E.C => 2 };
+    `).diagnostics[0].message).toMatch(/missing variant\(s\): E\.B/);
+
+    // Guarded arm does NOT satisfy exhaustiveness
+    expect(check(`
+      enum E { A, B }
+      let e: E = E.A;
+      let r = match e { E.A => 1, E.B if true => 2 };
+    `).diagnostics[0].message).toMatch(/Non-exhaustive/);
+
+    // Refutable nested field pattern does NOT cover variant completely
+    expect(check(`
+      enum E { Data { x: Int } }
+      let e = E.Data { x: 1 };
+      let r = match e { E.Data { x: 0 } => 1 };
+    `).diagnostics[0].message).toMatch(/missing variant\(s\): E\.Data/);
+
+    // Optional missing None or missing Some
+    expect(check(`
+      let opt: Int? = None;
+      let r = match opt { Some(x) => x };
+    `).diagnostics[0].message).toMatch(/missing 'None'/);
+
+    // Private struct field blocked outside struct
+    expect(check(`
+      struct Box { private let hidden: Int = 1; }
+      let b = Box();
+      let r = match b { Box { hidden } => hidden };
+    `).diagnostics[0].message).toMatch(/Cannot access private field 'hidden'/);
+
+    // Bindings are const, cannot be duplicated, and cannot appear inside '|'
+    expect(check(`let r = match 1 { x => { x = 2; x } };`).diagnostics[0].message)
+      .toMatch(/Cannot reassign constant/);
+    expect(check(`
+      struct Pair { let a: Int = 1; let b: Int = 2; }
+      let r = match Pair() { Pair { a as x, b as x } => x };
+    `).diagnostics[0].message).toMatch(/Duplicate pattern binding 'x'/);
+    expect(check(`let r = match 1 { 0 | x => 1, _ => 2 };`).diagnostics[0].message)
+      .toMatch(/not allowed inside '\|'/);
+
+    // Guard must be Boolean
+    expect(check(`let r = match 1 { x if x + 1 => x, _ => 0 };`).diagnostics[0].message)
+      .toMatch(/Match guard must be Boolean/);
+
+    // Some(...) on non-Optional, unit with {}, payload without {}, type name as bare binding
+    expect(check(`let r = match 1 { Some(x) => x, _ => 0 };`).diagnostics[0].message)
+      .toMatch(/only match an Optional type/);
+    expect(check(`
+      enum E { Unit, Data { x: Int } }
+      let r = match E.Unit { E.Unit {} => 1, _ => 0 };
+    `).diagnostics[0].message).toMatch(/has no fields; omit '\{\}'/);
+    expect(check(`
+      enum E { Unit, Data { x: Int } }
+      let r = match E.Unit { E.Data => 1, _ => 0 };
+    `).diagnostics[0].message).toMatch(/requires '\{ \.\.\. \}'/);
+    expect(check(`
+      struct Point { let x: Int = 0; }
+      let r = match Point() { Point => 1 };
+    `).diagnostics[0].message).toMatch(/names a type/);
+  });
+});
