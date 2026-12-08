@@ -14,6 +14,7 @@ interface ModuleExports {
   readonly symbols: Map<string, SymbolEntry>;
   readonly structs: Map<string, StructInfo>;
   readonly traits: Map<string, TraitInfo>;
+  readonly enums: Map<string, EnumInfo>;
   readonly modules: Map<string, readonly Stmt[]>;
   readonly exprTypes: Map<Expr, Type>;
   readonly resolvedNames: Map<Stmt | Expr, string>;
@@ -31,7 +32,7 @@ export interface TypeCheckerOptions {
 export type SymbolKind =
   | "variable" | "const" | "parameter" | "function"
   | "method" | "field" | "property"
-  | "struct" | "trait" | "type" | "module" | "keyword";
+  | "struct" | "trait" | "enum" | "type" | "module" | "keyword";
 
 export interface HoverEntry {
   readonly line: number;
@@ -46,6 +47,7 @@ export type CompletionProbe =
   | { readonly kind: "member"; readonly objType: Type; readonly currentStruct?: string }
   | { readonly kind: "static"; readonly structName: string; readonly currentStruct?: string }
   | { readonly kind: "type"; readonly allowVoid: boolean }
+  | { readonly kind: "enumMember"; readonly enumName: string; readonly currentOwner?: string }
   | {
     readonly kind: "identifier";
     readonly symbols: ReadonlyMap<string, SymbolEntry>;
@@ -105,6 +107,25 @@ export interface TraitInfo {
   readonly allParents: Set<string>;
   readonly doc?: string;
   readonly methods: Map<string, MethodInfo[]>;
+}
+
+export interface EnumVariantInfo {
+  readonly name: string;
+  readonly hasFields: boolean;
+  readonly fields: Map<string, { readonly type: Type; readonly token: Token }>;
+  readonly token: Token;
+  readonly doc?: string;
+}
+
+export interface EnumInfo {
+  readonly name: string;
+  readonly traits: Set<string>;
+  readonly directTraits: string[];
+  readonly doc?: string;
+  readonly variants: Map<string, EnumVariantInfo>;
+  readonly staticFields: Map<string, FieldInfo>;
+  readonly methods: Map<string, MethodInfo[]>;
+  readonly staticMethods: Map<string, MethodInfo[]>;
 }
 
 interface InitTracker {
@@ -236,7 +257,9 @@ export class TypeChecker {
 
   private readonly structs = new Map<string, StructInfo>();
   private readonly traits = new Map<string, TraitInfo>();
+  private readonly enums = new Map<string, EnumInfo>();
   private currentStruct?: StructInfo;
+  private currentEnum?: EnumInfo;
   private inMutatingMethod = false;
   private inStaticMethod = false;
   private initAssigned?: Set<string>;
@@ -262,6 +285,10 @@ export class TypeChecker {
   private readonly enclosingHoisted: Array<{ readonly tracker: InitTracker; readonly key: string }> = [];
   private initializingFieldOrder?: number;
 
+  private get currentOwnerName(): string | undefined {
+    return this.currentStruct?.name ?? this.currentEnum?.name;
+  }
+
   private capture(fn: () => void): void {
     try {
       fn();
@@ -280,6 +307,8 @@ export class TypeChecker {
     if (st) return st.traits.has(sup);
     const tr = this.traits.get(sub);
     if (tr) return tr.allParents.has(sup);
+    const en = this.enums.get(sub);
+    if (en) return en.traits.has(sup);
     return false;
   };
 
@@ -289,6 +318,8 @@ export class TypeChecker {
       if (st) return new Set(st.traits);
       const tr = this.traits.get(name);
       if (tr) return new Set([name, ...tr.allParents]);
+      const en = this.enums.get(name);
+      if (en) return new Set(en.traits);
       return new Set();
     };
     const setA = traitsOf(a);
@@ -306,14 +337,15 @@ export class TypeChecker {
   private isErrorType(t: Type): boolean {
     return (
       (t.kind === "Trait" && (t.name === "Error" || this.conformsTo(t.name, "Error"))) ||
-      (t.kind === "Struct" && this.conformsTo(t.name, "Error"))
+      (t.kind === "Struct" && this.conformsTo(t.name, "Error")) ||
+      (t.kind === "Enum" && this.conformsTo(t.name, "Error"))
     );
   }
 
   private isErrorCovered(errType: Type, catchType: Type): boolean {
     if (typeEquals(errType, catchType)) return true;
     return (
-      (errType.kind === "Struct" || errType.kind === "Trait") &&
+      (errType.kind === "Struct" || errType.kind === "Trait" || errType.kind === "Enum") &&
       catchType.kind === "Trait" &&
       this.conformsTo(errType.name, catchType.name)
     );
@@ -340,11 +372,12 @@ export class TypeChecker {
     token: Token,
     action: "access" | "modify" = "access"
   ): void {
-    if (this.isMemberAccessible(visibility, declaringStruct, this.currentStruct?.name)) {
+    if (this.isMemberAccessible(visibility, declaringStruct, this.currentOwnerName)) {
       return;
     }
+    const ownerKind = this.enums.has(declaringStruct) ? "enum" : "struct";
     throw new TypeCheckError(
-      `Cannot ${action} private ${kind} '${name}' of struct '${declaringStruct}'.`,
+      `Cannot ${action} private ${kind} '${name}' of ${ownerKind} '${declaringStruct}'.`,
       token
     );
   }
@@ -391,7 +424,7 @@ export class TypeChecker {
       if (stmt.kind === "TraitDecl") {
         this.capture(() => {
           const name = stmt.identifier.lexeme;
-          if (this.traits.has(name) || this.structs.has(name)) {
+          if (this.traits.has(name) || this.structs.has(name) || this.enums.has(name)) {
             throw new TypeCheckError(`Type '${name}' is already declared.`, stmt.identifier);
           }
           this.traits.set(name, {
@@ -405,7 +438,7 @@ export class TypeChecker {
       } else if (stmt.kind === "StructDecl") {
         this.capture(() => {
           const name = stmt.identifier.lexeme;
-          if (this.structs.has(name) || this.traits.has(name)) {
+          if (this.structs.has(name) || this.traits.has(name) || this.enums.has(name)) {
             throw new TypeCheckError(`Type '${name}' is already declared.`, stmt.identifier);
           }
           this.structs.set(name, {
@@ -419,6 +452,23 @@ export class TypeChecker {
             staticMethods: new Map(),
           });
         });
+      } else if (stmt.kind === "EnumDecl") {
+        this.capture(() => {
+          const name = stmt.identifier.lexeme;
+          if (this.enums.has(name) || this.structs.has(name) || this.traits.has(name)) {
+            throw new TypeCheckError(`Type '${name}' is already declared.`, stmt.identifier);
+          }
+          this.enums.set(name, {
+            name,
+            traits: new Set(),
+            directTraits: [],
+            doc: stmt.docComment,
+            variants: new Map(),
+            staticFields: new Map(),
+            methods: new Map(),
+            staticMethods: new Map(),
+          });
+        })
       }
     }
 
@@ -432,12 +482,16 @@ export class TypeChecker {
     for (const stmt of stmts) {
       if (stmt.kind === "StructDecl") this.capture(() => this.linkStructTraits(stmt));
     }
+    for (const stmt of stmts) {
+      if (stmt.kind === "EnumDecl") this.capture(() => this.linkEnumTraits(stmt));
+    }
 
     // Pass 3: hoist signatures
     for (const stmt of stmts) {
       if (stmt.kind === "FuncDecl") this.capture(() => this.hoistFuncSignature(stmt));
       else if (stmt.kind === "TraitDecl") this.capture(() => this.hoistTraitMethods(stmt));
       else if (stmt.kind === "StructDecl") this.capture(() => this.hoistStructMembers(stmt));
+      else if (stmt.kind === "EnumDecl") this.capture(() => this.hoistEnumMembers(stmt));
     }
 
     // Pass 4: check statements & bodies
@@ -457,6 +511,8 @@ export class TypeChecker {
     for (const stmt of stmts) {
       if (stmt.kind === "StructDecl") {
         this.capture(() => this.validateStructConformance(stmt.identifier.lexeme));
+      } else if (stmt.kind === "EnumDecl") {
+        this.capture(() => this.validateEnumConformance(stmt.identifier.lexeme));
       }
     }
 
@@ -514,6 +570,26 @@ export class TypeChecker {
       this.recordHover(tok, "trait", `trait ${tr.name}`, tr.doc);
     }
   }
+
+  private linkEnumTraits(stmt: Extract<Stmt, { kind: "EnumDecl" }>): void {
+    const en = this.enums.get(stmt.identifier.lexeme)!;
+    for (const tok of stmt.traits) {
+      const tName = tok.lexeme;
+      const tr = this.traits.get(tName);
+      if (!tr) {
+        throw new TypeCheckError(
+          `'${tName}' is not a trait (enums can only conform to traits).`,
+          tok
+        );
+      }
+      en.directTraits.push(tName);
+      en.traits.add(tName);
+      for (const anc of tr.allParents) en.traits.add(anc);
+      this.recordHover(tok, "trait", `trait ${tr.name}`, tr.doc);
+    }
+  }
+
+
 
   private hoistTraitMethods(stmt: Extract<Stmt, { kind: "TraitDecl" }>): void {
     const tr = this.traits.get(stmt.identifier.lexeme)!;
@@ -644,6 +720,94 @@ export class TypeChecker {
     }
   }
 
+  private hoistEnumMembers(stmt: Extract<Stmt, { kind: "EnumDecl" }>): void {
+    const en = this.enums.get(stmt.identifier.lexeme)!;
+
+    for (const v of stmt.variants) {
+      const vName = v.name.lexeme;
+      if (en.variants.has(vName)) {
+        throw new TypeCheckError(`Duplicate variant '${vName}' in enum '${en.name}'.`, v.name);
+      }
+      const fields = new Map<string, { readonly type: Type; readonly token: Token }>();
+      for (const f of v.fields) {
+        const fName = f.name.lexeme;
+        if (fields.has(fName)) {
+          throw new TypeCheckError(`Duplicate field '${fName}' in variant '${en.name}.${vName}'.`, f.name);
+        }
+        fields.set(fName, { type: this.resolveTypeNode(f.typeAnnotation), token: f.name });
+      }
+      en.variants.set(vName, { name: vName, hasFields: v.hasFields, fields, token: v.name, doc: v.docComment });
+    }
+
+    for (let idx = 0; idx < stmt.members.length; idx++) {
+      const member = stmt.members[idx];
+      if (member.kind === "VarDecl" && member.typeAnnotation) {
+        const fieldName = member.name.lexeme;
+        if (en.variants.has(fieldName) || en.staticFields.has(fieldName) || en.staticMethods.has(fieldName)) {
+          throw new TypeCheckError(`Duplicate static member '${fieldName}' in enum '${en.name}'.`, member.name);
+        }
+        const getVis: Visibility = member.visibility ?? "public";
+        const setVis: Visibility = member.setVisibility ?? getVis;
+        en.staticFields.set(fieldName, {
+          type: this.resolveTypeNode(member.typeAnnotation),
+          isConst: member.isConst,
+          isStatic: true,
+          hasDefault: member.initializer !== undefined,
+          getVisibility: getVis,
+          setVisibility: setVis,
+          declaringStruct: en.name,
+          token: member.name,
+          doc: member.docComment,
+          declOrder: idx,
+        });
+      } else if (member.kind === "FuncDecl") {
+        const methodName = member.identifier.lexeme;
+        const isStatic = Boolean(member.isStatic);
+        if (isStatic && (en.variants.has(methodName) || en.staticFields.has(methodName))) {
+          throw new TypeCheckError(`Duplicate static member '${methodName}' in enum '${en.name}'.`, member.identifier);
+        }
+        const params = this.resolveFuncParams(member);
+        const hasParens = member.hasParens ?? true;
+        const returnType = member.returnType ? this.resolveTypeNode(member.returnType, true) : undefined;
+        const throwsType = member.throwsType ? this.resolveErrorType(member.throwsType) : undefined;
+        const visibility: Visibility = member.visibility ?? "public";
+        const mangledName = hasParens ? mangleFuncName(methodName, params) : methodName;
+        this.resolvedNames.set(member, mangledName);
+
+        const targetMethods = isStatic ? en.staticMethods : en.methods;
+        const list = targetMethods.get(methodName) ?? [];
+        if (list.length > 0) {
+          if (!hasParens || list.some((m) => !m.hasParens)) {
+            throw new TypeCheckError(
+              `Cannot overload parameterless method '${methodName}' in enum '${en.name}'.`,
+              member.identifier
+            );
+          }
+          if (list.some((m) => paramsEqual(m.params, params))) {
+            throw new TypeCheckError(
+              `Duplicate overload for method '${en.name}.${methodName}(${params.map(typeToString).join(", ")})'.`,
+              member.identifier
+            );
+          }
+        }
+        list.push({
+          params,
+          returnType,
+          throwsType,
+          hasParens,
+          mangledName,
+          visibility,
+          isStatic,
+          isMutating: false,
+          declaringStruct: en.name,
+          token: member.identifier,
+          doc: member.docComment,
+        });
+        targetMethods.set(methodName, list);
+      }
+    }
+  }
+
   private validateStructConformance(structName: string): void {
     const st = this.structs.get(structName);
     if (!st) return;
@@ -741,6 +905,57 @@ export class TypeChecker {
     }
   }
 
+  private validateEnumConformance(enumName: string): void {
+    const en = this.enums.get(enumName);
+    if (!en) return;
+    for (const traitName of en.traits) {
+      const tr = this.traits.get(traitName);
+      if (!tr) continue;
+      for (const [methodName, reqs] of tr.methods) {
+        for (const req of reqs) {
+          const impls = en.methods.get(methodName) ?? [];
+          const match = impls.find(
+            (m) => m.hasParens === req.hasParens && paramsEqual(m.params, req.params)
+          );
+          if (!match) {
+            const sig = this.formatOverloadSig(`${traitName}.${methodName}`, req, "");
+            this.diagnostics.push(
+              new TypeCheckError(
+                `Enum '${en.name}' does not implement required trait method '${sig}'.`,
+                req.token
+              ).toDiagnostic()
+            );
+            continue;
+          }
+          if (match.visibility !== "public") {
+            this.diagnostics.push(
+              new TypeCheckError(
+                `Method '${en.name}.${methodName}' must be 'public' to satisfy trait '${traitName}'.`,
+                match.token
+              ).toDiagnostic()
+            );
+          }
+          if (match.returnType && req.returnType && !isRepresentationSubtype(match.returnType, req.returnType, this.conformsTo)) {
+            this.diagnostics.push(
+              new TypeCheckError(
+                `Method '${en.name}.${methodName}' returns '${typeToString(match.returnType)}', incompatible with '${traitName}.${methodName}' returning '${typeToString(req.returnType)}'.`,
+                match.token
+              ).toDiagnostic()
+            );
+          }
+          if (!isThrowsCompatible(match.throwsType, req.throwsType, this.conformsTo)) {
+            this.diagnostics.push(
+              new TypeCheckError(
+                `Method '${en.name}.${methodName}' has incompatible 'throws' clause for trait '${traitName}'.`,
+                match.token
+              ).toDiagnostic()
+            );
+          }
+        }
+      }
+    }
+  }
+
   private processImport(stmt: Extract<Stmt, { kind: "ImportDecl" }>): void {
     const importPath = stmt.path.lexeme.slice(1, -1);
 
@@ -803,6 +1018,7 @@ export class TypeChecker {
           symbols: new Map(child.scope.entries()),
           traits: new Map(child.traits),
           structs: new Map(child.structs),
+          enums: new Map(child.enums),
           modules: modMap,
           exprTypes: new Map(child.exprTypes),
           resolvedNames: new Map(child.resolvedNames),
@@ -851,6 +1067,17 @@ export class TypeChecker {
         );
       }
       this.structs.set(name, clsInfo);
+    }
+
+    for (const [name, enInfo] of exports.enums) {
+      const existing = this.enums.get(name);
+      if (existing && existing !== enInfo) {
+        throw new TypeCheckError(
+          `Import '${importPath}' conflicts with existing enum '${name}'.`,
+          stmt.path
+        );
+      }
+      this.enums.set(name, enInfo);
     }
 
     for (const [name, entry] of exports.symbols) {
@@ -1199,6 +1426,96 @@ export class TypeChecker {
         return;
       }
 
+      case "EnumDecl": {
+        if (this.scope.parent !== undefined) {
+          throw new TypeCheckError("'enum' declarations are only allowed at the top level.", stmt.identifier);
+        }
+        const en = this.enums.get(stmt.identifier.lexeme)!;
+        const prevEnum = this.currentEnum;
+        this.currentEnum = en;
+        const tStr = en.directTraits.length > 0 ? ` : ${en.directTraits.join(", ")}` : "";
+        this.recordHover(stmt.identifier, "enum", `enum ${en.name}${tStr}`, en.doc);
+
+        const topTracker = this.findTracker(this.scope);
+        if (topTracker) {
+          this.enclosingHoisted.push({ tracker: topTracker, key: `enum:${en.name}` });
+        }
+        try {
+          for (let idx = 0; idx < stmt.members.length; idx++) {
+            const member = stmt.members[idx];
+            if (member.kind !== "VarDecl") continue;
+            this.capture(() => {
+              const prevStatic = this.inStaticMethod;
+              this.inStaticMethod = true;
+              try {
+                if (member.typeAnnotation) {
+                  const field = en.staticFields.get(member.name.lexeme);
+                  if (!field || !member.initializer) return;
+                  const initType = this.checkExpr(member.initializer, field.type);
+                  if (!isAssignable(initType, field.type, this.conformsTo)) {
+                    throw new TypeCheckError(
+                      `Cannot assign '${typeToString(initType)}' to static field '${member.name.lexeme}' of type '${typeToString(field.type)}'.`,
+                      member.name
+                    );
+                  }
+                  this.recordCoercion(member.initializer, initType, field.type);
+                  this.recordHover(
+                    member.name,
+                    "field",
+                    `${this.visPrefix(field.getVisibility)}static ${field.isConst ? "const" : "let"} ${en.name}.${member.name.lexeme}: ${typeToString(field.type)}`,
+                    field.doc
+                  );
+                } else {
+                  const fieldName = member.name.lexeme;
+                  if (en.variants.has(fieldName) || en.staticFields.has(fieldName) || en.staticMethods.has(fieldName)) {
+                    throw new TypeCheckError(`Duplicate static member '${fieldName}' in enum '${en.name}'.`, member.name);
+                  }
+                  const initType = this.checkExpr(member.initializer!);
+                  if (initType.kind === "Primitive" && initType.name === "None") {
+                    throw new TypeCheckError(
+                      `Cannot infer type of field '${fieldName}' from 'None'; add an explicit type annotation.`,
+                      member.name
+                    );
+                  }
+                  const getVis: Visibility = member.visibility ?? "public";
+                  const setVis: Visibility = member.setVisibility ?? getVis;
+                  en.staticFields.set(fieldName, {
+                    type: initType,
+                    isConst: member.isConst,
+                    isStatic: true,
+                    hasDefault: true,
+                    getVisibility: getVis,
+                    setVisibility: setVis,
+                    declaringStruct: en.name,
+                    token: member.name,
+                    declOrder: idx,
+                    doc: member.docComment,
+                  });
+                  this.recordHover(
+                    member.name,
+                    "field",
+                    `${this.visPrefix(getVis)}static ${member.isConst ? "const" : "let"} ${en.name}.${fieldName}: ${typeToString(initType)}`,
+                    member.docComment
+                  );
+                }
+              } finally {
+                this.inStaticMethod = prevStatic;
+              }
+            });
+          }
+
+          for (const member of stmt.members) {
+            if (member.kind === "FuncDecl") {
+              this.capture(() => this.checkFuncBody(member, true));
+            }
+          }
+        } finally {
+          if (topTracker) this.enclosingHoisted.pop();
+          this.currentEnum = prevEnum;
+        }
+        return;
+      }
+
       case "ImportDecl": {
         if (this.scope.parent !== undefined) {
           throw new TypeCheckError("'import' statements are only allowed at the top level.", stmt.path);
@@ -1246,7 +1563,7 @@ export class TypeChecker {
       const paramsStr = (stmt.hasParens ?? true)
         ? `(${paramTypes.map(typeToString).join(", ")})`
         : "";
-      const owner = isMethod && this.currentStruct ? `${this.currentStruct.name}.` : "";
+      const owner = isMethod && this.currentOwnerName ? `${this.currentOwnerName}.` : "";
       const mod = isMethod
         ? `${this.visPrefix(visibility)}${stmt.isStatic ? "static " : ""}${stmt.isMutating ? "mutating " : ""}`
         : "";
@@ -1314,11 +1631,11 @@ export class TypeChecker {
 
     if (fnCtx.unhandledThrows.length > 0) {
       let combinedName: string | undefined =
-        declaredThrows && (declaredThrows.kind === "Struct" || declaredThrows.kind === "Trait")
+        declaredThrows && (declaredThrows.kind === "Struct" || declaredThrows.kind === "Trait" || declaredThrows.kind === "Enum")
           ? declaredThrows.name
           : undefined;
       for (const u of fnCtx.unhandledThrows) {
-        if (u.type.kind === "Struct" || u.type.kind === "Trait") {
+        if (u.type.kind === "Struct" || u.type.kind === "Trait" || u.type.kind === "Enum") {
           combinedName = combinedName
             ? this.commonTraitAncestor(combinedName, u.type.name)
             : u.type.name;
@@ -1373,8 +1690,9 @@ export class TypeChecker {
       if (ret.expr) this.recordCoercion(ret.expr, ret.type, inferred);
     }
 
-    if (isMethod && this.currentStruct) {
-      const table = stmt.isStatic ? this.currentStruct.staticMethods : this.currentStruct.methods;
+    const ownerType = this.currentStruct ?? this.currentEnum;
+    if (isMethod && ownerType) {
+      const table = stmt.isStatic ? ownerType.staticMethods : ownerType.methods;
       const list = table.get(name);
       const target = list?.find((m) => m.mangledName === mangledName);
       if (target) target.returnType = inferred;
@@ -1425,14 +1743,14 @@ export class TypeChecker {
       !this.scope.lookup(target.object.name) &&
       this.structs.has(target.object.name)
     ) {
-      const st = this.structs.get(target.object.name)!;
-      const field = st.staticFields.get(prop);
+      const owner = this.structs.get(target.object.name) ?? this.enums.get(target.object.name)!;
+      const field = owner.staticFields.get(prop);
       if (!field) {
-        throw new TypeCheckError(`Struct '${st.name}' has no static field '${prop}'.`, target.name);
+        throw new TypeCheckError(`Struct '${owner.name}' has no static field '${prop}'.`, target.name);
       }
-      this.assertMemberAccessible(field.setVisibility, st.name, "field", prop, target.name, "modify");
+      this.assertMemberAccessible(field.setVisibility, owner.name, "field", prop, target.name, "modify");
       if (field.isConst) {
-        throw new TypeCheckError(`Cannot reassign static constant field '${st.name}.${prop}'.`, opToken);
+        throw new TypeCheckError(`Cannot reassign static constant field '${owner.name}.${prop}'.`, opToken);
       }
       this.exprTypes.set(target, field.type);
       return field.type;
@@ -1830,11 +2148,11 @@ export class TypeChecker {
     let resolvedThrows = declaredThrows;
     if (fnCtx.unhandledThrows.length > 0) {
       let combinedName: string | undefined =
-        declaredThrows && (declaredThrows.kind === "Struct" || declaredThrows.kind === "Trait")
+        declaredThrows && (declaredThrows.kind === "Struct" || declaredThrows.kind === "Trait" || declaredThrows.kind === "Enum")
           ? declaredThrows.name
           : undefined;
       for (const u of fnCtx.unhandledThrows) {
-        if (u.type.kind === "Struct" || u.type.kind === "Trait") {
+        if (u.type.kind === "Struct" || u.type.kind === "Trait" || u.type.kind === "Enum") {
           combinedName = combinedName
             ? this.commonTraitAncestor(combinedName, u.type.name)
             : u.type.name;
@@ -1843,7 +2161,9 @@ export class TypeChecker {
       const lcaName = combinedName ?? "Error";
       const lcaType: Type = this.structs.has(lcaName)
         ? { kind: "Struct", name: lcaName }
-        : { kind: "Trait", name: lcaName };
+        : this.enums.has(lcaName)
+          ? { kind: "Enum", name: lcaName }
+          : { kind: "Trait", name: lcaName };
       if (declaredThrows) {
         for (const u of fnCtx.unhandledThrows) {
           this.diagnostics.push(
@@ -2112,7 +2432,7 @@ export class TypeChecker {
   ): Type | undefined {
     if (expr.object.kind !== "Identifier") return undefined;
     const name = expr.object.name;
-    if (this.scope.lookup(name) || this.structs.has(name) || this.traits.has(name)) return undefined;
+    if (this.scope.lookup(name) || this.structs.has(name) || this.traits.has(name) || this.enums.has(name)) return undefined;
 
     if (name === "Map") {
       const target = unwrapOptional(expected);
@@ -2342,7 +2662,7 @@ export class TypeChecker {
           this.probeResult = {
             kind: "identifier",
             symbols: this.snapshotVisibleSymbols(),
-            inStruct: Boolean(this.currentStruct),
+            inStruct: Boolean(this.currentStruct || this.currentEnum),
             inMethod: Boolean(this.currentMethodName),
           };
           return Types.Any;
@@ -2392,8 +2712,12 @@ export class TypeChecker {
       }
 
       case "ThisExpr": {
-        if (!this.currentStruct || this.inStaticMethod) {
-          throw new TypeCheckError("'this' can only be used inside an instance struct method.", expr.token);
+        if (this.inStaticMethod || (!this.currentStruct && !this.currentEnum)) {
+          throw new TypeCheckError("'this' can only be used inside an instance method.", expr.token);
+        }
+        if (this.currentEnum) {
+          this.recordHover(expr.token, "enum", `this: ${this.currentEnum.name}`, this.currentEnum.doc);
+          return { kind: "Enum", name: this.currentEnum.name };
         }
         if (this.initializingFieldOrder !== undefined) {
           throw new TypeCheckError(
@@ -2402,8 +2726,8 @@ export class TypeChecker {
           );
         }
         this.checkAllFieldsInitialized(expr.token, "use 'this'");
-        this.recordHover(expr.token, "struct", `this: ${this.currentStruct.name}`, this.currentStruct.doc);
-        return { kind: "Struct", name: this.currentStruct.name };
+        this.recordHover(expr.token, "struct", `this: ${this.currentStruct!.name}`, this.currentStruct!.doc);
+        return { kind: "Struct", name: this.currentStruct!.name };
       }
 
       case "MemberAccess": {
@@ -2413,6 +2737,13 @@ export class TypeChecker {
           this.structs.has(expr.object.name)
         ) {
           return this.resolveStaticMember(expr.object.name, expr, expected);
+        }
+        if (
+          expr.object.kind === "Identifier" &&
+          !this.scope.lookup(expr.object.name) &&
+          this.enums.has(expr.object.name)
+        ) {
+          return this.resolveEnumStaticOrVariant(expr.object.name, expr, expected);
         }
         if (this.initializingFieldOrder !== undefined && expr.object.kind === "ThisExpr") {
           const stType: Type = { kind: "Struct", name: this.currentStruct!.name };
@@ -2448,6 +2779,12 @@ export class TypeChecker {
           if (this.traits.has(expr.object.name)) {
             throw new TypeCheckError(
               `Cannot instantiate trait '${expr.object.name}' directly.`,
+              expr.object.token
+            );
+          }
+          if (this.enums.has(expr.object.name)) {
+            throw new TypeCheckError(
+              `Cannot call enum '${expr.object.name}' directly; construct a variant like '${expr.object.name}.Variant'.`,
               expr.object.token
             );
           }
@@ -2504,6 +2841,13 @@ export class TypeChecker {
             this.structs.has(expr.object.object.name)
           ) {
             return this.resolveStaticMethodCall(expr.object.object.name, expr);
+          }
+          if (
+            expr.object.object.kind === "Identifier" &&
+            !this.scope.lookup(expr.object.object.name) &&
+            this.enums.has(expr.object.object.name)
+          ) {
+            return this.resolveEnumStaticMethodCall(expr.object.object.name, expr);
           }
 
           // Calling a function-typed field inside a field initializer
@@ -2576,6 +2920,23 @@ export class TypeChecker {
               this.resolvedNames.set(expr.object, chosen.mangledName);
               this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
               return chosen.returnType!;
+            }
+          } else if (objType.kind === "Enum") {
+            const en = this.enums.get(objType.name)!;
+            const callable = (en.methods.get(prop) ?? []).filter((m) => m.hasParens);
+            if (callable.length > 0) {
+              const chosen = this.resolveOverload(callable, expr.args, `${objType.name}.${prop}`, expr.token);
+              this.assertMemberAccessible(chosen.visibility, en.name, "method", prop, expr.object.name);
+              if (chosen.returnType === undefined) {
+                throw new TypeCheckError(
+                  `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
+                  expr.object.name
+                );
+              }
+              if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
+              this.resolvedNames.set(expr.object, chosen.mangledName);
+              this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
+              return chosen.returnType;
             }
           }
 
@@ -2651,14 +3012,14 @@ export class TypeChecker {
             !this.scope.lookup(expr.target.object.name) &&
             this.structs.has(expr.target.object.name)
           ) {
-            const st = this.structs.get(expr.target.object.name)!;
-            const field = st.staticFields.get(prop);
+            const owner = this.structs.get(expr.target.object.name) ?? this.enums.get(expr.target.object.name)!;
+            const field = owner.staticFields.get(prop);
             if (!field) {
-              throw new TypeCheckError(`Struct '${st.name}' has no static field '${prop}'.`, expr.target.name);
+              throw new TypeCheckError(`Struct '${owner.name}' has no static field '${prop}'.`, expr.target.name);
             }
-            this.assertMemberAccessible(field.setVisibility, st.name, "field", prop, expr.target.name, "modify");
+            this.assertMemberAccessible(field.setVisibility, owner.name, "field", prop, expr.target.name, "modify");
             if (field.isConst) {
-              throw new TypeCheckError(`Cannot reassign static constant field '${st.name}.${prop}'.`, expr.token);
+              throw new TypeCheckError(`Cannot reassign static constant field '${owner.name}.${prop}'.`, expr.token);
             }
             const valueType = this.checkExpr(expr.value, field.type);
             if (!isAssignable(valueType, field.type, this.conformsTo)) {
@@ -2795,6 +3156,56 @@ export class TypeChecker {
           this.recordHover(upd.name, "field", `${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`, field.doc);
         }
         return targetType;
+      }
+
+      case "EnumInit": {
+        const enumName = expr.enumName.lexeme;
+        const varName = expr.variant.lexeme;
+        if (this.scope.lookup(enumName) || !this.enums.has(enumName)) {
+          throw new TypeCheckError(`'${enumName}' is not an enum.`, expr.enumName);
+        }
+        const en = this.enums.get(enumName)!;
+        const variant = en.variants.get(varName);
+        if (!variant) {
+          throw new TypeCheckError(`Enum '${enumName}' has no variant '${varName}'.`, expr.variant);
+        }
+        if (!variant.hasFields) {
+          throw new TypeCheckError(`Unit variant '${enumName}.${varName}' takes no fields; omit '{}'.`, expr.variant);
+        }
+        if (this.initStack.length > 0) {
+          this.recordHoistedRef(`enum:${enumName}`, enumName, this.initStack[0].scope, expr.enumName);
+        }
+        const provided = new Set<string>();
+        for (const f of expr.fields) {
+          const fName = f.name.lexeme;
+          if (provided.has(fName)) {
+            throw new TypeCheckError(`Duplicate field '${fName}' in '${enumName}.${varName}'.`, f.name);
+          }
+          provided.add(fName);
+          const expectedField = variant.fields.get(fName);
+          if (!expectedField) {
+            throw new TypeCheckError(`Variant '${enumName}.${varName}' has no field '${fName}'.`, f.name);
+          }
+          const valType = this.checkExpr(f.value, expectedField.type);
+          if (!isAssignable(valType, expectedField.type, this.conformsTo)) {
+            throw new TypeCheckError(
+              `Cannot assign '${typeToString(valType)}' to field '${fName}' of type '${typeToString(expectedField.type)}'.`,
+              f.name
+            );
+          }
+          this.recordCoercion(f.value, valType, expectedField.type);
+        }
+        for (const [fName, fInfo] of variant.fields) {
+          if (!provided.has(fName) && fInfo.type.kind !== "Optional") {
+            throw new TypeCheckError(
+              `Missing required field '${fName}' for variant '${enumName}.${varName}'.`,
+              expr.variant
+            );
+          }
+        }
+        this.recordHover(expr.enumName, "enum", `enum ${en.name}`, en.doc);
+        this.recordHover(expr.variant, "field", `${en.name}.${varName}`, variant.doc);
+        return { kind: "Enum", name: enumName };
       }
 
       case "Binary": {
@@ -3323,6 +3734,13 @@ export class TypeChecker {
             base = { kind: "Trait", name: typeName };
             break;
           }
+          const en = this.enums.get(typeName);
+          if (en) {
+            const trStr = en.directTraits.length > 0 ? ` : ${en.directTraits.join(", ")}` : "";
+            this.recordHover(node.name, "enum", `enum ${en.name}${trStr}`, en.doc);
+            base = { kind: "Enum", name: typeName };
+            break;
+          }
           throw new TypeCheckError(`Unknown type '${typeName}'.`, node.name);
         }
 
@@ -3409,6 +3827,27 @@ export class TypeChecker {
           else hasFalse = true;
         }
       }
+    }
+
+    if (subjectType.kind === "Enum") {
+      const en = this.enums.get(subjectType.name);
+      if (!en || en.variants.size === 0) return false;
+      const matched = new Set<string>();
+      for (const arm of arms) {
+        for (const pat of arm.patterns) {
+          if (
+            pat.kind === "MemberAccess" &&
+            pat.object.kind === "Identifier" &&
+            pat.object.name === en.name
+          ) {
+            matched.add(pat.name.lexeme);
+          }
+        }
+      }
+      for (const [vName, v] of en.variants) {
+        if (v.hasFields || !matched.has(vName)) return false;
+      }
+      return true;
     }
 
     return (
@@ -3541,6 +3980,78 @@ export class TypeChecker {
     return collected;
   }
 
+  private resolveEnumStaticOrVariant(
+    enumName: string,
+    expr: Extract<Expr, { kind: "MemberAccess" }>,
+    expected?: Type
+  ): Type {
+    const prop = expr.name.lexeme;
+    if (this.completionProbe && prop === this.completionProbe) {
+      this.probeResult = { kind: "enumMember", enumName, currentOwner: this.currentOwnerName };
+      return Types.Any;
+    }
+    const en = this.enums.get(enumName)!;
+    const variant = en.variants.get(prop);
+    if (variant) {
+      if (variant.hasFields) {
+        throw new TypeCheckError(
+          `Variant '${enumName}.${prop}' requires field values: '${enumName}.${prop} { ... }'.`,
+          expr.name
+        );
+      }
+      this.recordHover(expr.name, "field", `${en.name}.${prop}`, variant.doc);
+      return { kind: "Enum", name: enumName };
+    }
+    const field = en.staticFields.get(prop);
+    if (field) {
+      this.assertMemberAccessible(field.getVisibility, en.name, "field", prop, expr.name);
+      this.recordHover(expr.name, "field", `${this.visPrefix(field.getVisibility)}static ${field.isConst ? "const" : "let"} ${en.name}.${prop}: ${typeToString(field.type)}`, field.doc);
+      return field.type;
+    }
+    const methods = en.staticMethods.get(prop) ?? [];
+    if (methods.length > 0) {
+      const chosen = this.resolveContextualOverload(methods, expected, `${en.name}.${prop}`, expr.name);
+      this.assertMemberAccessible(chosen.visibility, en.name, "method", prop, expr.name);
+      if (chosen.returnType === undefined) {
+        throw new TypeCheckError(`Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`, expr.name);
+      }
+      if (!chosen.hasParens && chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.name);
+      this.resolvedNames.set(expr, chosen.mangledName);
+      return chosen.hasParens
+        ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, throwsType: chosen.throwsType, hasParens: true }
+        : chosen.returnType;
+    }
+    throw new TypeCheckError(`Enum '${enumName}' has no variant or static member '${prop}'.`, expr.name);
+  }
+
+  private resolveEnumStaticMethodCall(
+    enumName: string,
+    expr: Extract<Expr, { kind: "FunctionCall" }>
+  ): Type {
+    const member = expr.object as Extract<Expr, { kind: "MemberAccess" }>;
+    const prop = member.name.lexeme;
+    const en = this.enums.get(enumName)!;
+    const methods = (en.staticMethods.get(prop) ?? []).filter((m) => m.hasParens);
+    if (methods.length > 0) {
+      const chosen = this.resolveOverload(methods, expr.args, `${enumName}.${prop}`, expr.token);
+      this.assertMemberAccessible(chosen.visibility, en.name, "method", prop, member.name);
+      if (chosen.returnType === undefined) {
+        throw new TypeCheckError(`Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`, member.name);
+      }
+      if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
+      this.resolvedNames.set(member, chosen.mangledName);
+      this.recordHover(member.name, "method", this.formatOverloadSig(`${enumName}.${prop}`, chosen, "static func "), chosen.doc);
+      return chosen.returnType;
+    }
+    const callee = this.resolveEnumStaticOrVariant(enumName, member);
+    if (callee.kind !== "Function") {
+      throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(callee)}'.`, expr.token);
+    }
+    if (callee.throwsType) this.recordThrownError(callee.throwsType, expr.token);
+    this.checkCallArgs(expr.args, callee.params, `${enumName}.${prop}`, expr.token);
+    return callee.returnType;
+  }
+
   private resolveStaticMember(
     structName: string,
     expr: Extract<Expr, { kind: "MemberAccess" }>,
@@ -3609,7 +4120,7 @@ export class TypeChecker {
   ): Type {
     const prop = expr.name.lexeme;
     if (this.completionProbe && prop === this.completionProbe) {
-      this.probeResult = { kind: "member", objType, currentStruct: this.currentStruct?.name };
+      this.probeResult = { kind: "member", objType, currentStruct: this.currentOwnerName };
       return Types.Any;
     }
 
@@ -3701,6 +4212,40 @@ export class TypeChecker {
       throw new TypeCheckError(`Trait '${objType.name}' has no method '${prop}'.`, expr.name);
     }
 
+    if (objType.kind === "Enum") {
+      const en = this.enums.get(objType.name)!;
+      const methods = en.methods.get(prop) ?? [];
+      if (methods.length > 0) {
+        const chosen = this.resolveContextualOverload(methods, expected, `${objType.name}.${prop}`, expr.name);
+        this.assertMemberAccessible(chosen.visibility, en.name, "method", prop, expr.name);
+        if (chosen.returnType === undefined) {
+          throw new TypeCheckError(
+            `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
+            expr.name
+          );
+        }
+        if (!chosen.hasParens && chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.name);
+        this.resolvedNames.set(expr, chosen.mangledName);
+        this.recordHover(expr.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
+        return chosen.hasParens
+          ? { kind: "Function", params: chosen.params, returnType: chosen.returnType, throwsType: chosen.throwsType, hasParens: true }
+          : chosen.returnType;
+      }
+
+      const builtinOnEnum = lookupBuiltinMemberInfo(objType, prop);
+      if (builtinOnEnum) {
+        this.recordHover(
+          expr.name,
+          builtinOnEnum.type.kind === "Function" ? "method" : "property",
+          `${typeToString(objType)}.${prop}: ${typeToString(builtinOnEnum.type)}`,
+          builtinOnEnum.doc
+        );
+        return builtinOnEnum.type;
+      }
+
+      throw new TypeCheckError(`Enum '${objType.name}' has no method '${prop}'.`, expr.name);
+    }
+
     const builtinInfo = lookupBuiltinMemberInfo(objType, prop);
     if (builtinInfo) {
       if (builtinInfo.mutating) {
@@ -3733,10 +4278,12 @@ export class TypeChecker {
 
   public getStructs(): ReadonlyMap<string, StructInfo> { return this.structs; }
   public getTraits(): ReadonlyMap<string, TraitInfo> { return this.traits; }
+  public getEnums(): ReadonlyMap<string, EnumInfo> { return this.enums; }
 
   public getStructTraits(): Map<string, ReadonlySet<string>> {
     const out = new Map<string, ReadonlySet<string>>();
     for (const [name, st] of this.structs) out.set(name, st.traits);
+    for (const [name, en] of this.enums) out.set(name, en.traits);
     return out;
   }
 
@@ -3775,6 +4322,17 @@ export class TypeChecker {
         }
         result.set(mName, list);
       }
+    }
+    return result;
+  }
+
+  public getEnumMethods(enumName: string, fromOwner?: string): Map<string, MethodInfo[]> {
+    const result = new Map<string, MethodInfo[]>();
+    const en = this.enums.get(enumName);
+    if (!en) return result;
+    for (const [name, overloads] of en.methods) {
+      const visible = overloads.filter((m) => this.isMemberAccessible(m.visibility, en.name, fromOwner));
+      if (visible.length > 0) result.set(name, visible);
     }
     return result;
   }
@@ -4030,13 +4588,13 @@ export class TypeChecker {
           !this.scope.lookup(expr.object.name) &&
           this.structs.has(expr.object.name)
         ) {
-          const st = this.structs.get(expr.object.name)!;
-          const field = st.staticFields.get(expr.name.lexeme);
+          const owner = this.structs.get(expr.object.name) ?? this.enums.get(expr.object.name)!;
+          const field = owner.staticFields.get(expr.name.lexeme);
           if (field) {
-            this.assertMemberAccessible(field.setVisibility, st.name, "field", expr.name.lexeme, token, "modify");
+            this.assertMemberAccessible(field.setVisibility, owner.name, "field", expr.name.lexeme, token, "modify");
             if (field.isConst) {
               throw new TypeCheckError(
-                `Cannot ${action} immutable static constant '${st.name}.${expr.name.lexeme}'.`,
+                `Cannot ${action} immutable static constant '${owner.name}.${expr.name.lexeme}'.`,
                 token
               );
             }

@@ -22,7 +22,7 @@ import {
 } from "./ops.js";
 import { PlotCallback } from "./plot.js";
 import { getBuiltinProp, loadBuiltinModule, registerCollectionConstructors, registerBuiltinErrors } from "./stdlib.js";
-import { FunctionProto, QStruct, QValue, Upvalue, V } from "./value.js";
+import { FunctionProto, QStruct, QEnum, QValue, Upvalue, V } from "./value.js";
 
 export { RuntimeError, valueToString };
 
@@ -468,13 +468,51 @@ export class VM {
             break;
           }
 
+          case OpCode.ENUM: {
+            const name = readStringConst();
+            this.stack.push({
+              kind: "Enum",
+              enumType: {
+                name,
+                traits: new Set(),
+                methods: new Map(),
+                staticFields: new Map(),
+                staticMethods: new Map(),
+              },
+            });
+            break;
+          }
+
+          case OpCode.BUILD_ENUM: {
+            const variant = readStringConst();
+            const fieldCount = readU8();
+            const raw = this.popMany(fieldCount * 2, loc);
+            const enumVal = this.pop(loc);
+            if (enumVal.kind !== "Enum") {
+              throw new RuntimeError("Corrupt bytecode: BUILD_ENUM expects Enum on stack.", loc, "Fatal");
+            }
+            const fields = new Map<string, QValue>();
+            for (let i = 0; i < raw.length; i += 2) {
+              const k = raw[i];
+              if (k.kind !== "String") {
+                throw new RuntimeError("Corrupt bytecode: BUILD_ENUM expects String field name.", loc, "Fatal");
+              }
+              fields.set(k.value, cloneValue(raw[i + 1]));
+            }
+            this.stack.push({ kind: "EnumValue", enumType: enumVal.enumType, variant, fields });
+            break;
+          }
+
           case OpCode.ATTACH_TRAIT: {
             const traitName = readStringConst();
-            const stVal = this.peek(0, loc);
-            if (stVal.kind !== "Struct") {
-              throw new RuntimeError("Corrupt bytecode: ATTACH_TRAIT expects Struct on stack.", loc, "Fatal");
+            const targetVal = this.peek(0, loc);
+            if (targetVal.kind === "Struct") {
+              targetVal.struct.traits.add(traitName);
+            } else if (targetVal.kind === "Enum") {
+              targetVal.enumType.traits.add(traitName);
+            } else {
+              throw new RuntimeError("Corrupt bytecode: ATTACH_TRAIT expects Struct or Enum on stack.", loc, "Fatal");
             }
-            stVal.struct.traits.add(traitName);
             break;
           }
 
@@ -491,22 +529,28 @@ export class VM {
           case OpCode.METHOD: {
             const methodName = readStringConst();
             const methodVal = this.pop(loc);
-            const stVal = this.peek(0, loc);
-            if (stVal.kind !== "Struct") {
-              throw new RuntimeError("Corrupt bytecode: METHOD expects Struct on stack.", loc, "Fatal");
+            const targetVal = this.peek(0, loc);
+            if (targetVal.kind === "Struct") {
+              targetVal.struct.methods.set(methodName, methodVal);
+            } else if (targetVal.kind === "Enum") {
+              targetVal.enumType.methods.set(methodName, methodVal);
+            } else {
+              throw new RuntimeError("Corrupt bytecode: METHOD expects Struct or Enum on stack.", loc, "Fatal");
             }
-            stVal.struct.methods.set(methodName, methodVal);
             break;
           }
 
           case OpCode.STATIC_METHOD: {
             const methodName = readStringConst();
             const methodVal = this.pop(loc);
-            const stVal = this.peek(0, loc);
-            if (stVal.kind !== "Struct") {
-              throw new RuntimeError("Corrupt bytecode: STATIC_METHOD expects Struct on stack.", loc, "Fatal");
+            const targetVal = this.peek(0, loc);
+            if (targetVal.kind === "Struct") {
+              targetVal.struct.staticMethods.set(methodName, methodVal);
+            } else if (targetVal.kind === "Enum") {
+              targetVal.enumType.staticMethods.set(methodName, methodVal);
+            } else {
+              throw new RuntimeError("Corrupt bytecode: STATIC_METHOD expects Struct or Enum on stack.", loc, "Fatal");
             }
-            stVal.struct.staticMethods.set(methodName, methodVal);
             break;
           }
 
@@ -529,6 +573,9 @@ export class VM {
             if (val.kind === "Instance") {
               if (target.kind === "Struct") match = val.struct === target.struct;
               else if (target.kind === "Trait") match = val.struct.traits.has(target.name);
+            } else if (val.kind === "EnumValue") {
+              if (target.kind === "Enum") match = val.enumType === target.enumType;
+              else if (target.kind === "Trait") match = val.enumType.traits.has(target.name);
             }
             this.stack.push(V.bool(match));
             break;
@@ -543,6 +590,22 @@ export class VM {
                 break;
               }
               const sMethod = obj.struct.staticMethods.get(prop);
+              if (sMethod && sMethod.kind === "Function") {
+                if (!sMethod.proto.hasParens) {
+                  this.pushCallFrame(sMethod, [], loc);
+                  syncFrame();
+                } else {
+                  this.stack.push(sMethod);
+                }
+                break;
+              }
+            }
+            if (obj.kind === "Enum") {
+              if (obj.enumType.staticFields.has(prop)) {
+                this.stack.push(obj.enumType.staticFields.get(prop)!);
+                break;
+              }
+              const sMethod = obj.enumType.staticMethods.get(prop);
               if (sMethod && sMethod.kind === "Function") {
                 if (!sMethod.proto.hasParens) {
                   this.pushCallFrame(sMethod, [], loc);
@@ -569,6 +632,18 @@ export class VM {
                 break;
               }
             }
+            if (obj.kind === "EnumValue") {
+              const method = obj.enumType.methods.get(prop);
+              if (method && method.kind === "Function") {
+                if (!method.proto.hasParens) {
+                  this.pushCallFrame(method, [obj], loc);
+                  syncFrame();
+                } else {
+                  this.stack.push({ kind: "BoundMethod", receiver: obj, method });
+                }
+                break;
+              }
+            }
             this.stack.push(getBuiltinProp(obj, prop, loc, this.invokeBound));
             break;
           }
@@ -579,6 +654,11 @@ export class VM {
             const obj = this.pop(loc);
             if (obj.kind === "Struct") {
               obj.struct.staticFields.set(prop, val);
+              this.stack.push(cloneValue(val));
+              break;
+            }
+            if (obj.kind === "Enum") {
+              obj.enumType.staticFields.set(prop, val);
               this.stack.push(cloneValue(val));
               break;
             }

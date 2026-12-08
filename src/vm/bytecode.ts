@@ -81,8 +81,7 @@ export enum OpCode {
   PUSH_HANDLER,       // [u16 jumpOffset]      push exception handler pointing to ip + offset
   POP_HANDLER,        // []                    pop innermost exception handler
   THROW,              // []                    pop Error instance and unwind to nearest handler
-  IS_INSTANCE,        // []                    pop Class, val -> push Boolean (val instanceof Class)
-
+  IS_INSTANCE,        // []                    pop Struct/Enum/Trait, val -> push Boolean
   // Collections, vectors and matrices
   BUILD_LIST,         // [u16 count]           pop count items -> push List
   BUILD_RANGE,        // [u8 flags]            bit0=inclusive, bit1=hasStep -> push List
@@ -103,9 +102,11 @@ export enum OpCode {
   CLONE,              // []                    pop val -> push cloneValue(val)
   STRUCT,             // [u16 nameIdx]         push new Struct
   TRAIT,              // [u16 nameIdx]         push new Trait
-  ATTACH_TRAIT,       // [u16 traitNameIdx]    attach trait name to Struct at peek(0)
-  METHOD,             // [u16 nameIdx]         pop fn -> attach instance method to Struct at peek(0)
-  STATIC_METHOD,      // [u16 nameIdx]         pop fn -> attach static method to Struct at peek(0)
+  ENUM,               // [u16 nameIdx]                  push new Enum
+  BUILD_ENUM,         // [u16 variantIdx, u8 fieldCount] pop fieldCount*(key, val), Enum -> push EnumValue
+  ATTACH_TRAIT,       // [u16 traitNameIdx]             attach trait name to Struct/Enum at peek(0)
+  METHOD,             // [u16 nameIdx]                  pop fn -> attach instance method to Struct/Enum at peek(0)
+  STATIC_METHOD,      // [u16 nameIdx]                  pop fn -> attach static method to Struct/Enum at peek(0)
   FIELD_INIT,         // [u16 protoIdx]        attach field initializer proto to Struct at peek(0)
   GET_PROP,           // [u16 nameIdx]         pop obj -> push field / bound method / static / builtin
   SET_PROP,           // [u16 nameIdx]         pop val, obj -> obj.name = val, push val
@@ -216,6 +217,8 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.GET_PROP]: { name: "GET_PROP", operands: "const16" },
   [OpCode.SET_PROP]: { name: "SET_PROP", operands: "const16" },
   [OpCode.CONSTRUCT]: { name: "CONSTRUCT", operands: "const16_u8" },
+  [OpCode.ENUM]: { name: "ENUM", operands: "const16" },
+  [OpCode.BUILD_ENUM]: { name: "BUILD_ENUM", operands: "const16_u8" },
   [OpCode.INVOKE]: { name: "INVOKE", operands: "const16_u8" },
   [OpCode.IMPORT_BUILTIN]: { name: "IMPORT_BUILTIN", operands: "const16" },
 }

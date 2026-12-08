@@ -27,6 +27,18 @@ export interface TraitMethodSig {
   readonly throwsType?: TypeNode;
 }
 
+export interface EnumVariantField {
+  readonly name: Token;
+  readonly typeAnnotation: TypeNode;
+}
+
+export interface EnumVariantDecl {
+  readonly docComment?: string;
+  readonly name: Token;
+  readonly fields: readonly EnumVariantField[];
+  readonly hasFields: boolean;
+}
+
 export type AssignTarget = Extract<Expr, { kind: "Identifier" | "MemberAccess" | "Index" }>;
 export type Visibility = "public" | "private";
 
@@ -45,6 +57,14 @@ export type Stmt =
     readonly identifier: Token;
     readonly parents: readonly Token[];
     readonly methods: readonly TraitMethodSig[];
+  }
+  | {
+    readonly kind: "EnumDecl";
+    readonly docComment?: string;
+    readonly identifier: Token;
+    readonly traits: readonly Token[];
+    readonly variants: readonly EnumVariantDecl[];
+    readonly members: readonly Stmt[];
   }
   | {
     readonly kind: "FuncDecl";
@@ -124,6 +144,13 @@ export type Expr =
     readonly kind: "WithExpr";
     readonly target: Expr;
     readonly updates: readonly { readonly name: Token; readonly value: Expr }[];
+    readonly token: Token;
+  }
+  | {
+    readonly kind: "EnumInit";
+    readonly enumName: Token;
+    readonly variant: Token;
+    readonly fields: readonly { readonly name: Token; readonly value: Expr }[];
     readonly token: Token;
   }
 

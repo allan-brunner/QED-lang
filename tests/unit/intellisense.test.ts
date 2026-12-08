@@ -162,4 +162,73 @@ describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
     expect(extStaticLabels).toContain("zero");
     expect(extStaticLabels).not.toContain("secretStatic");
   });
+
+  it("provides hover docs and member/variant completions for enums", () => {
+    const code = [
+      `/// Cardinal directions.`,
+      `enum Direction {`,
+      `  /// Heading north.`,
+      `  North,`,
+      `  South,`,
+      `  /// Default direction.`,
+      `  public static const origin: Direction = Direction.North;`,
+      `  private static const secret: Int = 7;`,
+      `  /// Short label.`,
+      `  func label(): String => this.toString;`,
+      `  private func helper(): Int => 1;`,
+      `  func inside(): Int {`,
+      `    Direction.secret`,
+      `  }`,
+      `}`,
+      `enum Expr {`,
+      `  Zero,`,
+      `  /// Numeric constant.`,
+      `  Lit { value: Double },`,
+      `}`,
+      `let d: Direction = Direction.North;`,
+      `let e = Expr.Lit { value: 2.5 };`,
+      `let s = d.label();`,
+    ].join("\n");
+
+    // Hover on enum type, unit variant, payload variant, and instance method
+    const hEnum = getHover(code, 21, 10);
+    expect(hEnum?.kind).toBe("enum");
+    expect(hEnum?.signature).toBe("enum Direction");
+    expect(hEnum?.doc).toBe("Cardinal directions.");
+
+    const hUnitVar = getHover(code, 21, 31);
+    expect(hUnitVar?.signature).toBe("Direction.North");
+    expect(hUnitVar?.doc).toBe("Heading north.");
+
+    const hPayloadVar = getHover(code, 22, 14);
+    expect(hPayloadVar?.signature).toBe("Expr.Lit");
+    expect(hPayloadVar?.doc).toBe("Numeric constant.");
+
+    const hMethod = getHover(code, 23, 12);
+    expect(hMethod?.kind).toBe("method");
+    expect(hMethod?.doc).toBe("Short label.");
+
+    // External EnumName. completions: variants + public statics, hides private statics
+    const extEnum = getCompletions(code.replace("let d: Direction = Direction.North;", "Direction."), 21, 11);
+    expect(extEnum.triggerKind).toBe("member");
+    const extEnumLabels = extEnum.items.map((i) => i.label);
+    expect(extEnumLabels).toEqual(expect.arrayContaining(["North", "South", "origin"]));
+    expect(extEnumLabels).not.toContain("secret");
+
+    // Payload variant detail displays named fields
+    const exprComp = getCompletions(code.replace("let e = Expr.Lit { value: 2.5 };", "Expr."), 22, 6);
+    expect(exprComp.items.find((i) => i.label === "Lit")?.detail).toBe("{ value: Double }");
+
+    // Inside enum: sees private static members too
+    const insideEnum = getCompletions(code.replace("    Direction.secret", "    Direction."), 13, 15);
+    expect(insideEnum.items.map((i) => i.label)).toEqual(
+      expect.arrayContaining(["North", "South", "origin", "secret"])
+    );
+
+    // Instance completions on enum value: public methods only
+    const instComp = getCompletions(code.replace("let s = d.label();", "d."), 23, 3);
+    const instLabels = instComp.items.map((i) => i.label);
+    expect(instLabels).toContain("label");
+    expect(instLabels).not.toContain("helper");
+  });
 });

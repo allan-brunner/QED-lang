@@ -81,6 +81,7 @@ export class Compiler {
   private readonly locals: Local[] = [];
   private readonly upvalues: UpvalueDesc[] = [];
   private readonly globalNumericTags = new Map<string, NumericTag>();
+  private readonly enumVariantFields = new Map<string, Map<string, readonly string[]>>();
   private readonly loopStack: LoopCompileCtx[] = [];
   private readonly finallyStack: FinallyCompileCtx[] = [];
   private handlerDepth = 0;
@@ -163,6 +164,23 @@ export class Compiler {
 
     for (const group of allGroups) {
       for (const stmt of group) {
+        if (stmt.kind !== "EnumDecl") continue;
+        const loc = locOf(stmt.identifier);
+        const enName = stmt.identifier.lexeme;
+        const nameIdx = this.chunk.addConstant(V.str(enName));
+        this.chunk.emitOpU16(OpCode.ENUM, nameIdx, loc);
+        this.chunk.emitOpU16(OpCode.DEFINE_GLOBAL, nameIdx, loc);
+
+        const variantMap = new Map<string, readonly string[]>();
+        for (const v of stmt.variants) {
+          variantMap.set(v.name.lexeme, v.fields.map((f) => f.name.lexeme));
+        }
+        this.enumVariantFields.set(enName, variantMap);
+      }
+    }
+
+    for (const group of allGroups) {
+      for (const stmt of group) {
         if (stmt.kind !== "StructDecl") continue;
         const stLoc = locOf(stmt.identifier);
         const stName = stmt.identifier.lexeme;
@@ -207,6 +225,53 @@ export class Compiler {
 
     for (const group of allGroups) {
       for (const stmt of group) {
+        if (stmt.kind !== "EnumDecl") continue;
+        const enLoc = locOf(stmt.identifier);
+        const enName = stmt.identifier.lexeme;
+        const enNameIdx = this.chunk.addConstant(V.str(enName));
+        this.chunk.emitOpU16(OpCode.GET_GLOBAL, enNameIdx, enLoc);
+
+        const traitsToAttach =
+          structTraits?.get(enName) ?? new Set(stmt.traits.map((t) => t.lexeme));
+        for (const traitName of traitsToAttach) {
+          const tIdx = this.chunk.addConstant(V.str(traitName));
+          this.chunk.emitOpU16(OpCode.ATTACH_TRAIT, tIdx, enLoc);
+        }
+
+        // Pre-instantiate unit variants as static fields
+        for (const v of stmt.variants) {
+          if (v.hasFields) continue;
+          const vLoc = locOf(v.name);
+          const vIdx = this.chunk.addConstant(V.str(v.name.lexeme));
+          this.chunk.emitOp(OpCode.DUP, vLoc);
+          this.chunk.emitOp(OpCode.DUP, vLoc);
+          this.chunk.emitOpU16U8(OpCode.BUILD_ENUM, vIdx, 0, vLoc);
+          this.chunk.emitOpU16(OpCode.SET_PROP, vIdx, vLoc);
+          this.chunk.emitOp(OpCode.POP, vLoc);
+        }
+
+        // Attach instance and static methods
+        for (const member of stmt.members) {
+          if (member.kind !== "FuncDecl") continue;
+          const mLoc = locOf(member.identifier);
+          const mProto = this.compileFunctionProto(member, !member.isStatic, enName);
+          const mProtoIdx = this.chunk.addConstant({
+            kind: "Function",
+            proto: mProto,
+            upvalues: [],
+          });
+          this.chunk.emitOpU16(OpCode.CLOSURE, mProtoIdx, mLoc);
+          const mKey = this.root.resolvedNames?.get(member) ?? member.identifier.lexeme;
+          const mNameIdx = this.chunk.addConstant(V.str(mKey));
+          this.chunk.emitOpU16(member.isStatic ? OpCode.STATIC_METHOD : OpCode.METHOD, mNameIdx, mLoc);
+        }
+
+        this.chunk.emitOp(OpCode.POP, enLoc);
+      }
+    }
+
+    for (const group of allGroups) {
+      for (const stmt of group) {
         if (stmt.kind !== "FuncDecl") continue;
         const fnLoc = locOf(stmt.identifier);
         const proto = this.compileFunctionProto(stmt);
@@ -220,7 +285,7 @@ export class Compiler {
 
     for (const group of allGroups) {
       for (const stmt of group) {
-        if (stmt.kind !== "StructDecl") continue;
+        if (stmt.kind !== "StructDecl" && stmt.kind !== "EnumDecl") continue;
         const stNameIdx = this.chunk.addConstant(V.str(stmt.identifier.lexeme));
         for (const member of stmt.members) {
           if (member.kind !== "VarDecl" || !member.isStatic || !member.initializer) continue;
@@ -238,7 +303,7 @@ export class Compiler {
     }
 
     const isRuntimeStmt = (s: Stmt) =>
-      s.kind !== "ImportDecl" && s.kind !== "StructDecl" && s.kind !== "TraitDecl" && s.kind !== "FuncDecl";
+      s.kind !== "ImportDecl" && s.kind !== "StructDecl" && s.kind !== "TraitDecl" && s.kind !== "EnumDecl" && s.kind !== "FuncDecl";
 
     for (const group of importedGroups) {
       for (const stmt of group) {
@@ -961,6 +1026,38 @@ export class Compiler {
           this.chunk.emitOp(OpCode.POP, uLoc);
           this.operandDepth -= 2;
         }
+        return;
+      }
+
+      case "EnumInit": {
+        const loc = locOf(expr.token);
+        const enumName = expr.enumName.lexeme;
+        const varName = expr.variant.lexeme;
+        const enumIdx = this.chunk.addConstant(V.str(enumName));
+        this.chunk.emitOpU16(OpCode.GET_GLOBAL, enumIdx, loc);
+        this.operandDepth++;
+
+        const provided = new Set<string>();
+        for (const f of expr.fields) {
+          const fLoc = locOf(f.name);
+          provided.add(f.name.lexeme);
+          this.chunk.emitConstant(V.str(f.name.lexeme), fLoc);
+          this.operandDepth++;
+          this.compileExpr(f.value);
+        }
+
+        const allFields = this.root.enumVariantFields.get(enumName)?.get(varName) ?? [];
+        let totalFields = expr.fields.length;
+        for (const fName of allFields) {
+          if (provided.has(fName)) continue;
+          this.chunk.emitConstant(V.str(fName), loc);
+          this.chunk.emitOp(OpCode.NONE, loc);
+          this.operandDepth += 2;
+          totalFields++;
+        }
+
+        const varIdx = this.chunk.addConstant(V.str(varName));
+        this.chunk.emitOpU16U8(OpCode.BUILD_ENUM, varIdx, totalFields, loc);
         return;
       }
 

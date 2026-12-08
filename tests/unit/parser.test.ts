@@ -625,6 +625,76 @@ describe("Parser - Declarations & Statements", () => {
     expect(stmts[3]).toMatchObject({ kind: "BreakStmt", returned: { kind: "Binary" } });
     expect(stmts[4]).toMatchObject({ kind: "ContinueStmt" });
   });
+
+  it("parses enum declarations, variant literals, header brace disambiguation, and rejects invalid enum members", () => {
+    const { stmts, diagnostics } = parseProgram(`
+      /// Cardinal directions
+      enum Direction {
+        /// Heading north
+        North,
+        South,
+      }
+
+      enum Expr : Error {
+        Zero,
+        Lit { value: Double, tag: String? },
+        Binary { op: String, left: Expr, right: Expr },
+
+        public static const one: Expr = Expr.Lit { value: 1.0 };
+        func message: String => this.toString;
+      }
+
+      let a = Direction.North;
+      let b = Expr.Lit { value: 3.14 };
+      // '{' after Direction.North inside an if-header starts the block, not an EnumInit
+      let c = if a == Direction.North { 1 } else { 0 };
+      let d = if (b == Expr.Lit { value: 3.14 }) { 1 } else { 0 };
+    `);
+
+    expect(diagnostics).toEqual([]);
+    expect(stmts[0]).toMatchObject({
+      kind: "EnumDecl",
+      docComment: "Cardinal directions",
+      identifier: { lexeme: "Direction" },
+      variants: [
+        { name: { lexeme: "North" }, docComment: "Heading north", hasFields: false, fields: [] },
+        { name: { lexeme: "South" }, hasFields: false, fields: [] },
+      ],
+    });
+    expect(stmts[1]).toMatchObject({
+      kind: "EnumDecl",
+      identifier: { lexeme: "Expr" },
+      traits: [{ lexeme: "Error" }],
+      variants: [
+        { name: { lexeme: "Zero" }, hasFields: false },
+        { name: { lexeme: "Lit" }, hasFields: true, fields: [{ name: { lexeme: "value" } }, { name: { lexeme: "tag" } }] },
+        { name: { lexeme: "Binary" }, hasFields: true },
+      ],
+      members: [
+        { kind: "VarDecl", isStatic: true, isConst: true, name: { lexeme: "one" } },
+        { kind: "FuncDecl", identifier: { lexeme: "message" }, hasParens: false },
+      ],
+    });
+    expect(stmts[3]).toMatchObject({
+      kind: "VarDecl",
+      initializer: {
+        kind: "EnumInit",
+        enumName: { lexeme: "Expr" },
+        variant: { lexeme: "Lit" },
+        fields: [{ name: { lexeme: "value" } }],
+      },
+    });
+    expect(stmts[4]).toMatchObject({
+      kind: "VarDecl",
+      initializer: { kind: "If", condition: { kind: "Binary" }, success: { kind: "Block" } },
+    });
+
+    // Invalid enum syntax rejections
+    expect(parseProgram("enum Bad { Empty {} }").diagnostics[0].message).toMatch(/empty '\{\}'/);
+    expect(parseProgram("enum Bad { A let x = 1; }").diagnostics[0].message).toMatch(/cannot declare instance fields/);
+    expect(parseProgram("enum Bad { A mutating func f(): Void {} }").diagnostics[0].message).toMatch(/cannot be marked 'mutating'/);
+    expect(parseProgram("enum Bad { A func init() {} }").diagnostics[0].message).toMatch(/cannot declare 'init'/);
+  });
 });
 
 describe("Parser - Syntax Error Detection", () => {

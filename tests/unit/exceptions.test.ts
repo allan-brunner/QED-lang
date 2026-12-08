@@ -160,4 +160,34 @@ describe("Typed throws & try / catch / finally", () => {
     // Infinite loop maxSteps stays uncatchable
     expect(() => runQED(`try { while true {} } catch { _ => {} };`)).toThrow(/exceeded limit/);
   });
+
+  it("supports throwing and catching custom enums implementing Error and error sub-traits", () => {
+    const vm = runQED(`
+      trait SolverFailure : Error {}
+
+      enum SolverErr : SolverFailure {
+        Diverged,
+        Singular { det: Double },
+
+        func message: String => match this {
+          SolverErr.Diverged => "did not converge",
+          _ => "singular: " + this.toString,
+        };
+      }
+
+      func run(mode: Int): String throws SolverFailure {
+        if mode == 1 { throw SolverErr.Diverged; }
+        if mode == 2 { throw SolverErr.Singular { det: 0.0 }; }
+        return "ok";
+      }
+
+      let r1 = try { run(1) } catch { e: SolverErr => "E:" + e.message };
+      let r2 = try { run(2) } catch { e: SolverFailure => "T:" + e.message };
+      let r3 = try { run(1) } catch { e: Error => "B:" + e.message };
+    `);
+
+    expect(vm.getGlobal("r1")).toEqual({ kind: "String", value: "E:did not converge" });
+    expect(vm.getGlobal("r2")).toEqual({ kind: "String", value: "T:singular: SolverErr.Singular { det: 0 }" });
+    expect(vm.getGlobal("r3")).toEqual({ kind: "String", value: "B:did not converge" });
+  });
 });

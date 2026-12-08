@@ -25,7 +25,8 @@ export type Type =
   | { readonly kind: "Matrix"; readonly element: Type }
   | { readonly kind: "Function"; readonly params: readonly Type[]; readonly returnType: Type; readonly throwsType?: Type; readonly hasParens?: boolean; }
   | { readonly kind: "Struct"; readonly name: string }
-  | { readonly kind: "Trait"; readonly name: string };
+  | { readonly kind: "Trait"; readonly name: string }
+  | { readonly kind: "Enum"; readonly name: string };
 
 export type SubclassChecker = (sub: string, sup: string) => boolean;
 
@@ -54,7 +55,7 @@ export function isOrderedNumeric(t: Type): boolean {
 }
 
 function isNominal(t: Type): t is Extract<Type, { kind: "Struct" | "Trait" }> {
-  return t.kind === "Struct" || t.kind === "Trait";
+  return t.kind === "Struct" || t.kind === "Trait" || t.kind === "Enum";
 }
 
 /**
@@ -135,6 +136,7 @@ export function typeToString(t: Type): string {
     case "Matrix": return `Matrix<${typeToString(t.element)}>`;
     case "Struct": return t.name;
     case "Trait": return t.name;
+    case "Enum": return t.name;
     case "Function": {
       const th = t.throwsType ? ` throws ${typeToString(t.throwsType)}` : "";
       return `(${t.params.map(typeToString).join(", ")}) -> ${typeToString(t.returnType)}${th}`;
@@ -160,6 +162,7 @@ export function typeEquals(a: Type, b: Type): boolean {
     case "Matrix": return typeEquals(a.element, (b as typeof a).element);
     case "Struct": return a.name === (b as typeof a).name;
     case "Trait": return a.name === (b as typeof a).name;
+    case "Enum": return a.name === (b as typeof a).name;
     case "Function": {
       const bf = b as typeof a;
       const throwsEq =

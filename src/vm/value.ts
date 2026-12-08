@@ -28,6 +28,14 @@ export interface QStruct {
   fieldInit?: FunctionProto;
 }
 
+export interface QEnum {
+  readonly name: string;
+  readonly traits: Set<string>;
+  readonly methods: Map<string, QValue>;
+  readonly staticFields: Map<string, QValue>;
+  readonly staticMethods: Map<string, QValue>;
+}
+
 export type NativeFn = (args: readonly QValue[], loc: SourceLoc) => QValue;
 
 export type QValue =
@@ -53,6 +61,8 @@ export type QValue =
   | { readonly kind: "BoundMethod"; readonly receiver: QValue; readonly method: QValue }
   | { readonly kind: "Struct"; readonly struct: QStruct }
   | { readonly kind: "Trait"; readonly name: string }
+  | { readonly kind: "Enum"; readonly enumType: QEnum }
+  | { readonly kind: "EnumValue"; readonly enumType: QEnum; readonly variant: string; readonly fields: Map<string, QValue> }
   | { readonly kind: "Instance"; readonly struct: QStruct; readonly fields: Map<string, QValue> };
 
 export const V = {

@@ -759,3 +759,85 @@ describe("VM & Compiler - Structs, Value Semantics, Traits & Multi-File Imports"
     expect(vm.getGlobal("tArea")).toEqual({ kind: "Double", value: Math.PI * 4 });
   });
 });
+
+describe("VM & Compiler - Tagged Enums", () => {
+  it("evaluates unit & named-field variants, omitted optionals, recursive trees, structural equality, Map keys, and traits", () => {
+    const { vm } = runQED(`
+      trait Named { func label: String; }
+
+      enum Direction : Named {
+        North,
+        South,
+        East,
+        West,
+
+        public static const start: Direction = Direction.North;
+        public static func opposite(d: Direction): Direction => match d {
+          Direction.North => Direction.South,
+          Direction.South => Direction.North,
+          Direction.East => Direction.West,
+          Direction.West => Direction.East,
+        };
+
+        func label: String => match this {
+          Direction.North => "N",
+          Direction.South => "S",
+          Direction.East => "E",
+          Direction.West => "W",
+        };
+      }
+
+      enum Expr {
+        Zero,
+        Lit { value: Double, tag: String? },
+        Binary { op: String, left: Expr, right: Expr },
+
+        public static const one: Expr = Expr.Lit { value: 1 };
+        func isZero: Boolean => this == Expr.Zero;
+      }
+
+      let d = Direction.start;
+      let opp = Direction.opposite(d);
+      let asNamed: Named = opp;
+      let oppLabel = asNamed.label;
+
+      // Enum values work as structural Map/Set keys
+      let weights: Map<Direction, Int> = {};
+      weights[Direction.North] = 10;
+      weights[Direction.South] = 20;
+      let wSouth = weights[opp];
+
+      // Payload variants, omitted optional defaulting to None, and recursive trees
+      let lit1 = Expr.Lit { value: 2 };
+      let lit2 = Expr.Lit { value: 2.0, tag: None };
+      let eqLit = lit1 == lit2;
+
+      let tree = Expr.Binary {
+        op: "+",
+        left: Expr.one,
+        right: Expr.Lit { value: 3.5, tag: "rhs" },
+      };
+      let sameTree = tree == Expr.Binary {
+        op: "+",
+        left: Expr.Lit { value: 1.0 },
+        right: Expr.Lit { value: 3.5, tag: "rhs" },
+      };
+      let diffTree = tree == Expr.Zero;
+      let zeroCheck = Expr.Zero.isZero;
+      let treeStr = tree.toString;
+      let unitStr = Direction.North.toString;
+    `);
+
+    expect(vm.getGlobal("oppLabel")).toEqual({ kind: "String", value: "S" });
+    expect(vm.getGlobal("wSouth")).toEqual({ kind: "Int", value: 20 });
+    expect(vm.getGlobal("eqLit")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("sameTree")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("diffTree")).toEqual({ kind: "Boolean", value: false });
+    expect(vm.getGlobal("zeroCheck")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("unitStr")).toEqual({ kind: "String", value: "Direction.North" });
+    expect(vm.getGlobal("treeStr")).toEqual({
+      kind: "String",
+      value: "Expr.Binary { op: +, left: Expr.Lit { value: 1, tag: None }, right: Expr.Lit { value: 3.5, tag: rhs } }",
+    });
+  });
+});

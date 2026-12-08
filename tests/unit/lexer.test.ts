@@ -97,13 +97,15 @@ describe("Lexer - Keywords, Built-in Types & Identifiers", () => {
   });
 
   it("recognizes all declaration, control-flow, and range keywords", () => {
-    const code = "import struct trait mutating static with func let const return break continue if else while for match true false None this to until by";
+    const code = "import struct trait enum mutating static with func let const return break continue if else while for match true false None this to until by";
     expect(typesOf(code)).toEqual([
-      TokenType.IMPORT, TokenType.STRUCT, TokenType.TRAIT, TokenType.MUTATING,
-      TokenType.STATIC, TokenType.WITH, TokenType.FUNC, TokenType.LET, TokenType.CONST,
-      TokenType.RETURN, TokenType.BREAK, TokenType.CONTINUE, TokenType.IF, TokenType.ELSE,
-      TokenType.WHILE, TokenType.FOR, TokenType.MATCH, TokenType.TRUE, TokenType.FALSE,
-      TokenType.NONE, TokenType.THIS, TokenType.TO, TokenType.UNTIL, TokenType.BY, TokenType.EOF,
+      TokenType.IMPORT, TokenType.STRUCT, TokenType.TRAIT, TokenType.ENUM,
+      TokenType.MUTATING, TokenType.STATIC, TokenType.WITH, TokenType.FUNC,
+      TokenType.LET, TokenType.CONST, TokenType.RETURN, TokenType.BREAK,
+      TokenType.CONTINUE, TokenType.IF, TokenType.ELSE, TokenType.WHILE,
+      TokenType.FOR, TokenType.MATCH, TokenType.TRUE, TokenType.FALSE,
+      TokenType.NONE, TokenType.THIS, TokenType.TO, TokenType.UNTIL,
+      TokenType.BY, TokenType.EOF,
     ]);
   });
 

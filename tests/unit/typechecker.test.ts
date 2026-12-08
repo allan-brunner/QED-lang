@@ -201,7 +201,7 @@ describe("TypeChecker - Base", () => {
     // Rejections
     expect(check("trait A : B {} trait B : A {}").diagnostics[0].message).toMatch(/Circular trait inheritance/);
     expect(check("struct A : Missing {}").diagnostics[0].message).toMatch(/not a trait/);
-    expect(check("let x = this;").diagnostics[0].message).toMatch(/inside an instance struct method/);
+    expect(check("let x = this;").diagnostics[0].message).toMatch(/inside an instance method/);
     expect(check("func bad(x: Int): Int { if x > 0 { return 1; } }").diagnostics[0].message).toMatch(/body evaluates to 'Void'/);
     expect(check("func f(x: Int): Int => x; let a = f(1, 2);").diagnostics[0].message).toMatch(/No overload of 'f'/);
     expect(check("struct C { const k: Int = 1; } let c = C(); c.k = 2;").diagnostics[0].message).toMatch(/constant field/);
@@ -567,7 +567,7 @@ describe("TypeChecker - Structs, Traits, Visibility, Definite Init, mutating, st
 
     // static & trait rules
     expect(check("struct A { let x = 1; static func bad(): Int => this.x; }").diagnostics[0].message)
-      .toMatch(/instance struct method/);
+      .toMatch(/instance method/);
     expect(check("trait T { func f(): Int; } let t = T();").diagnostics[0].message)
       .toMatch(/Cannot instantiate trait/);
     expect(check("trait T { func f(): Int; } struct S : T {}").diagnostics[0].message)
@@ -646,5 +646,121 @@ describe("TypeChecker - Linear & Nonlinear Solvers (solve, solveSystem, leastSqu
         let x = solve(<1.0, 2.0>, <1.0, 2.0>);
       `).diagnostics[0].message
     ).toMatch(/cannot assign 'Vector<Double>' to 'Matrix<Double>'/);
+  });
+});
+
+describe("TypeChecker - Tagged Enums", () => {
+  it("checks unit and payload variants, omitted optionals, trait conformance, methods, and exhaustive unit match", () => {
+    expect(
+      check(`
+        trait Describable { func label: String; }
+
+        enum Direction : Describable {
+          North,
+          South,
+          East,
+          West,
+
+          public static const defaultDir: Direction = Direction.North;
+          private static const secretCode: Int = 42;
+
+          func label: String => match this {
+            Direction.North => "N",
+            Direction.South => "S",
+            Direction.East => "E",
+            Direction.West => "W",
+          };
+
+          public static func code(): Int => Direction.secretCode;
+        }
+
+        enum Expr {
+          Zero,
+          Lit { value: Double, tag: String? },
+          Binary { op: String, left: Expr, right: Expr },
+
+          func isZero: Boolean => this == Expr.Zero;
+        }
+
+        let d: Direction = Direction.defaultDir;
+        let asTrait: Describable = d;
+        let lbl: String = asTrait.label;
+        let c: Int = Direction.code();
+
+        // Int widens to Double in payload fields; optional 'tag' may be omitted
+        let e1: Expr = Expr.Lit { value: 2 };
+        let e2: Expr = Expr.Lit { value: 3.5, tag: "pi" };
+        let e3: Expr = Expr.Binary { op: "+", left: e1, right: Expr.Zero };
+        let z: Boolean = e3.isZero;
+      `).diagnostics
+    ).toEqual([]);
+  });
+
+  it("rejects invalid enum variant construction, missing fields, non-exhaustive matches, and trait violations", () => {
+    // Missing required payload field
+    expect(check(`
+      enum E { Pair { a: Int, b: Int } }
+      let x = E.Pair { a: 1 };
+    `).diagnostics[0].message).toMatch(/Missing required field 'b'/);
+
+    // Unknown & duplicate fields
+    expect(check(`
+      enum E { Box { a: Int } }
+      let x = E.Box { a: 1, z: 2 };
+    `).diagnostics[0].message).toMatch(/has no field 'z'/);
+
+    expect(check(`
+      enum E { Box { a: Int } }
+      let x = E.Box { a: 1, a: 2 };
+    `).diagnostics[0].message).toMatch(/Duplicate field 'a'/);
+
+    // Unit vs payload misuse & calling enum directly
+    expect(check(`
+      enum E { Unit, Data { x: Int } }
+      let a = E.Unit { x: 1 };
+    `).diagnostics[0].message).toMatch(/takes no fields/);
+
+    expect(check(`
+      enum E { Unit, Data { x: Int } }
+      let a = E.Data;
+    `).diagnostics[0].message).toMatch(/requires field values/);
+
+    expect(check(`
+      enum E { Unit }
+      let a = E();
+    `).diagnostics[0].message).toMatch(/Cannot call enum 'E' directly/);
+
+    // Non-exhaustive match on unit enum & payload enum without wildcard
+    expect(check(`
+      enum Color { Red, Green, Blue }
+      let c = Color.Red;
+      let n = match c { Color.Red => 1, Color.Green => 2 };
+    `).diagnostics[0].message).toMatch(/Non-exhaustive/);
+
+    expect(check(`
+      enum E { Unit, Data { x: Int } }
+      let e = E.Unit;
+      let n = match e { E.Unit => 1 };
+    `).diagnostics[0].message).toMatch(/Non-exhaustive/);
+
+    // Missing trait method, private static access, local enum, and 'with' on enum
+    expect(check(`
+      trait T { func f(): Int; }
+      enum E : T { A }
+    `).diagnostics[0].message).toMatch(/does not implement required trait method/);
+
+    expect(check(`
+      enum E { A, private static const k: Int = 1; }
+      let x = E.k;
+    `).diagnostics[0].message).toMatch(/Cannot access private field 'k' of enum 'E'/);
+
+    expect(check(`func f(): Void { enum Local { A } }`).diagnostics[0].message)
+      .toMatch(/only allowed at the top level/);
+
+    expect(check(`
+      enum E { Data { x: Int } }
+      let e = E.Data { x: 1 };
+      let e2 = e with { x: 2 };
+    `).diagnostics[0].message).toMatch(/only be used on struct values/);
   });
 });
