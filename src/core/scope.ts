@@ -2,6 +2,7 @@ import { Type } from "./types.js";
 
 export interface FuncOverload {
   readonly params: readonly Type[];
+  readonly inoutParams?: readonly boolean[];
   returnType?: Type;
   readonly throwsType?: Type;
   readonly hasParens: boolean;
@@ -12,6 +13,7 @@ export interface FuncOverload {
 export interface SymbolEntry {
   readonly type: Type;
   readonly isConst: boolean;
+  readonly isInout?: boolean;
   readonly overloads?: FuncOverload[];
   readonly doc?: string;
 }

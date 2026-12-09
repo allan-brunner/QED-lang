@@ -23,7 +23,7 @@ export type Type =
   | { readonly kind: "Map"; readonly key: Type; readonly value: Type }
   | { readonly kind: "Vector"; readonly element: Type }
   | { readonly kind: "Matrix"; readonly element: Type }
-  | { readonly kind: "Function"; readonly params: readonly Type[]; readonly returnType: Type; readonly throwsType?: Type; readonly hasParens?: boolean; }
+  | { readonly kind: "Function"; readonly params: readonly Type[]; readonly inoutParams?: readonly boolean[]; readonly returnType: Type; readonly throwsType?: Type; readonly hasParens?: boolean; }
   | { readonly kind: "Struct"; readonly name: string }
   | { readonly kind: "Trait"; readonly name: string }
   | { readonly kind: "Enum"; readonly name: string };
@@ -86,6 +86,7 @@ export function isRepresentationSubtype(
     return (
       source.params.length === target.params.length &&
       source.params.every((p, i) => typeEquals(p, target.params[i])) &&
+      inoutModesEqual(source.inoutParams, target.inoutParams, source.params.length) &&
       isRepresentationSubtype(source.returnType, target.returnType, isSubclass) &&
       isThrowsCompatible(source.throwsType, target.throwsType, isSubclass)
     );
@@ -96,12 +97,38 @@ export function isRepresentationSubtype(
 
 export type CommonAncestorFinder = (a: string, b: string) => string | undefined;
 
-export function paramsEqual(a: readonly Type[], b: readonly Type[]): boolean {
-  return a.length === b.length && a.every((t, i) => typeEquals(t, b[i]));
+export function inoutModesEqual(
+  a?: readonly boolean[],
+  b?: readonly boolean[],
+  len = Math.max(a?.length ?? 0, b?.length ?? 0)
+): boolean {
+  for (let i = 0; i < len; i++) {
+    if (Boolean(a?.[i]) !== Boolean(b?.[i])) return false;
+  }
+  return true;
 }
 
-export function mangleFuncName(name: string, params: readonly Type[]): string {
-  return `${name}$(${params.map(typeToString).join(";")})`;
+export function paramsEqual(
+  a: readonly Type[],
+  b: readonly Type[],
+  inoutA?: readonly boolean[],
+  inoutB?: readonly boolean[]
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((t, i) => typeEquals(t, b[i])) &&
+    inoutModesEqual(inoutA, inoutB, a.length)
+  );
+}
+
+export function mangleFuncName(
+  name: string,
+  params: readonly Type[],
+  inoutParams?: readonly boolean[]
+): string {
+  return `${name}$(${params
+    .map((t, i) => (inoutParams?.[i] ? `inout ${typeToString(t)}` : typeToString(t)))
+    .join(";")})`;
 }
 
 // Singleton helpers for common primitives
@@ -138,8 +165,11 @@ export function typeToString(t: Type): string {
     case "Trait": return t.name;
     case "Enum": return t.name;
     case "Function": {
+      const ps = t.params
+        .map((p, i) => (t.inoutParams?.[i] ? `inout ${typeToString(p)}` : typeToString(p)))
+        .join(", ");
       const th = t.throwsType ? ` throws ${typeToString(t.throwsType)}` : "";
-      return `(${t.params.map(typeToString).join(", ")}) -> ${typeToString(t.returnType)}${th}`;
+      return `(${ps}) -> ${typeToString(t.returnType)}${th}`;
     }
   }
 }
@@ -170,6 +200,7 @@ export function typeEquals(a: Type, b: Type): boolean {
         (Boolean(a.throwsType) && Boolean(bf.throwsType) && typeEquals(a.throwsType!, bf.throwsType!));
       return (
         a.params.length === bf.params.length &&
+        inoutModesEqual(a.inoutParams, bf.inoutParams, a.params.length) &&
         a.params.every((p, i) => typeEquals(p, bf.params[i])) &&
         typeEquals(a.returnType, bf.returnType) &&
         throwsEq
@@ -239,6 +270,7 @@ export function isAssignable(source: Type, target: Type, isSubclass?: SubclassCh
     return (
       source.params.length === target.params.length &&
       source.params.every((p, i) => typeEquals(p, target.params[i])) &&
+      inoutModesEqual(source.inoutParams, target.inoutParams, source.params.length) &&
       isRepresentationSubtype(source.returnType, target.returnType, isSubclass) &&
       isThrowsCompatible(source.throwsType, target.throwsType, isSubclass)
     );

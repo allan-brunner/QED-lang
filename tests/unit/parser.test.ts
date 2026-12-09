@@ -771,6 +771,64 @@ describe("Parser - Declarations & Statements", () => {
   });
 });
 
+it("parses 'inout' parameters in functions, traits, lambdas, function types, and call arguments", () => {
+  const { stmts, diagnostics } = parseProgram(`
+      trait Mutator {
+        func bump(inout x: Int): Void;
+      }
+      func swap(inout a: Double, inout b: Double): Void {
+        let tmp = a;
+        a = b;
+        b = tmp;
+      }
+      let fn: (inout Double, inout Double) -> Void = swap;
+      let inc = (inout n: Int) => { n++; };
+      swap(inout x, inout p.y);
+      inc(inout xs[0]);
+    `);
+
+  expect(diagnostics).toEqual([]);
+  expect(stmts[0]).toMatchObject({
+    kind: "TraitDecl",
+    methods: [{ identifier: { lexeme: "bump" }, params: [{ name: { lexeme: "x" }, isInout: true }] }],
+  });
+  expect(stmts[1]).toMatchObject({
+    kind: "FuncDecl",
+    params: [
+      { name: { lexeme: "a" }, isInout: true },
+      { name: { lexeme: "b" }, isInout: true },
+    ],
+  });
+  expect(stmts[2]).toMatchObject({
+    kind: "VarDecl",
+    typeAnnotation: { kind: "FuncType", inoutParams: [true, true] },
+  });
+  expect(stmts[3]).toMatchObject({
+    kind: "VarDecl",
+    initializer: { kind: "Lambda", params: [{ name: { lexeme: "n" }, isInout: true }] },
+  });
+  expect(stmts[4]).toMatchObject({
+    kind: "ExprStmt",
+    expr: {
+      kind: "FunctionCall",
+      args: [
+        { kind: "InoutArg", target: { kind: "Identifier", name: "x" } },
+        { kind: "InoutArg", target: { kind: "MemberAccess", name: { lexeme: "y" } } },
+      ],
+    },
+  });
+  expect(stmts[5]).toMatchObject({
+    kind: "ExprStmt",
+    expr: {
+      kind: "FunctionCall",
+      args: [{ kind: "InoutArg", target: { kind: "Index" } }],
+    },
+  });
+
+  expect(parseProgram("f(inout 42);").diagnostics[0].message).toMatch(/must be a mutable variable/);
+  expect(parseProgram("let f = (inout _: Int) => {};").diagnostics[0].message).toMatch(/cannot be 'inout'/);
+});
+
 describe("Parser - Syntax Error Detection", () => {
   it("throws descriptive errors on malformed expressions and statements", () => {
     expect(() => parseExpr("(1 + 2")).toThrow(/Expected '\)'/);

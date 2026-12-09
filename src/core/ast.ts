@@ -2,12 +2,13 @@ import { Token } from "./token.js";
 
 export type TypeNode =
   | { readonly kind: "NamedType"; readonly name: Token; readonly typeParams?: readonly TypeNode[]; readonly optional: boolean }
-  | { readonly kind: "FuncType"; readonly params: readonly TypeNode[]; readonly returnType: TypeNode; readonly throwsType?: TypeNode; readonly optional: boolean }
+  | { readonly kind: "FuncType"; readonly params: readonly TypeNode[]; readonly inoutParams?: readonly boolean[]; readonly returnType: TypeNode; readonly throwsType?: TypeNode; readonly optional: boolean }
   ;
 
 export interface FuncParam {
   readonly name: Token;
   readonly typeAnnotation?: TypeNode;
+  readonly isInout?: boolean;
 }
 
 export interface CatchArm {
@@ -216,6 +217,7 @@ export type Expr =
     readonly body: Expr;
     readonly token: Token;
   }
+  | { readonly kind: "InoutArg"; readonly target: AssignTarget; readonly token: Token }
 
   // Assign expression
   | { readonly kind: "Assign"; readonly target: Expr; readonly value: Expr; readonly token: Token }

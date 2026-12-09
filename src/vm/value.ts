@@ -57,6 +57,7 @@ export type QValue =
   | { readonly kind: "Heap"; readonly elements: QValue[] }
   | { readonly kind: "Iterator"; readonly items: readonly QValue[]; index: number }
   | { readonly kind: "Function"; readonly proto: FunctionProto; readonly upvalues: Upvalue[] }
+  | { readonly kind: "InoutBox"; value: QValue }
   | { readonly kind: "NativeFunc"; readonly name: string; readonly fn: NativeFn }
   | { readonly kind: "BoundMethod"; readonly receiver: QValue; readonly method: QValue }
   | { readonly kind: "Struct"; readonly struct: QStruct }

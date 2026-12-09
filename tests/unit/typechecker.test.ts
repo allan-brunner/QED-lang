@@ -577,6 +577,135 @@ describe("TypeChecker - Structs, Traits, Visibility, Definite Init, mutating, st
   });
 });
 
+describe("TypeChecker - inout Parameters", () => {
+  it("checks inout declarations, call-site forwarding, overloading by inout mode, traits, and first-class functions", () => {
+    expect(
+      check(`
+        trait Accumulator {
+          func addInto(inout total: Double, amount: Double): Void;
+        }
+
+        struct Adder : Accumulator {
+          func addInto(inout total: Double, amount: Double): Void {
+            total += amount;
+          }
+        }
+
+        func bump(inout x: Int): Int {
+          x += 1;
+          return x;
+        }
+        // Overloading by inout mode is allowed
+        func bump(x: Int): Int => x + 1;
+
+        func forward(inout v: Int): Int => bump(inout v);
+
+        let a = 10;
+        let r1: Int = forward(inout a);
+        let r2: Int = bump(a);
+
+        // First-class function & lambda with inout
+        let f: (inout Int) -> Int = bump;
+        let r3: Int = f(inout a);
+        let inc: (inout Int) -> Void = (inout n) => { n++; };
+        inc(inout a);
+
+        // Indexed elements (including Matrix rows) and struct fields
+        let M = <1.0, 2.0; 3.0, 4.0>;
+        func zeroVecInPlace(inout v: Vector<Double>): Void { v[0] = 0.0; }
+        zeroVecInPlace(inout M[0]);
+
+        let acc: Accumulator = Adder();
+        let sum = 0.0;
+        acc.addInto(inout sum, 5.5);
+      `).diagnostics
+    ).toEqual([]);
+  });
+
+  it("rejects const targets, type widening on inout, overlapping aliases, closure capture, and mode mismatches", () => {
+    // Missing or unexpected 'inout' at call site
+    expect(check(`
+      func inc(inout x: Int): Void { x++; }
+      let a = 1;
+      inc(a);
+    `).diagnostics[0].message).toMatch(/No overload|must be passed with 'inout'/);
+
+    expect(check(`
+      func read(x: Int): Int => x;
+      let a = 1;
+      read(inout a);
+    `).diagnostics[0].message).toMatch(/No overload|not 'inout'/);
+
+    // Const variable, const struct field, and non-mutating 'this' rejected
+    expect(check(`
+      func inc(inout x: Int): Void { x++; }
+      const a = 1;
+      inc(inout a);
+    `).diagnostics[0].message).toMatch(/Cannot pass constant 'a' as 'inout'/);
+
+    expect(check(`
+      struct Box { let v: Int = 1; }
+      func inc(inout x: Int): Void { x++; }
+      const b = Box();
+      inc(inout b.v);
+    `).diagnostics[0].message).toMatch(/immutable constant/);
+
+    expect(check(`
+      struct Box {
+        let v: Int = 1;
+        func bad(): Void { inc(inout this.v); }
+      }
+      func inc(inout x: Int): Void { x++; }
+    `).diagnostics[0].message).toMatch(/non-mutating method/);
+
+    // Invariance: Int cannot widen to inout Double
+    expect(check(`
+      func half(inout x: Double): Void { x /= 2; }
+      let n: Int = 4;
+      half(inout n);
+    `).diagnostics[0].message).toMatch(/requires exact type 'Double', got 'Int'/);
+
+    // Overlapping inout targets rejected (same var, or parent + field)
+    expect(check(`
+      func swap(inout a: Int, inout b: Int): Void { let t = a; a = b; b = t; }
+      let x = 1;
+      swap(inout x, inout x);
+    `).diagnostics[0].message).toMatch(/Overlapping 'inout' arguments/);
+
+    expect(check(`
+      struct Point { let x: Int = 1; }
+      func f(inout p: Point, inout n: Int): Void {}
+      let p = Point();
+      f(inout p, inout p.x);
+    `).diagnostics[0].message).toMatch(/Overlapping 'inout' arguments/);
+
+    // Closure / nested function cannot capture inout parameter (read or write)
+    expect(check(`
+      func badRead(inout x: Int): () -> Int => () => x;
+    `).diagnostics[0].message).toMatch(/Cannot capture 'inout' parameter 'x'/);
+
+    expect(check(`
+      func badWrite(inout x: Int): Void {
+        func inner(): Void { x = 2; }
+        inner();
+      }
+    `).diagnostics[0].message).toMatch(/Cannot capture 'inout' parameter 'x'/);
+
+    // String element cannot be passed as inout
+    expect(check(`
+      func f(inout s: String): Void {}
+      let text = "abc";
+      f(inout text[0]);
+    `).diagnostics[0].message).toMatch(/Cannot pass a String element as 'inout'/);
+
+    // Trait conformance requires matching inout mode
+    expect(check(`
+      trait T { func f(inout x: Int): Void; }
+      struct S : T { func f(x: Int): Void {} }
+    `).diagnostics[0].message).toMatch(/does not implement required trait method/);
+  });
+});
+
 describe("TypeChecker - Linear & Nonlinear Solvers (solve, solveSystem, leastSquares)", () => {
   it("checks solve, solveSystem, and leastSquares overloads, contextual lambdas, and throws MathError", () => {
     expect(

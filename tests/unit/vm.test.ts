@@ -377,6 +377,111 @@ describe("VM & Compiler - Functions, Recursion, Closures", () => {
   });
 });
 
+describe("VM & Compiler - inout Parameters", () => {
+  it("executes copy-in/copy-out on locals, globals, struct fields, collections, Matrix rows, forwarding, and lambdas", () => {
+    const { vm } = runQED(`
+      struct Pair {
+        public let a: Double;
+        public let b: Double;
+        func init(a: Double, b: Double) { this.a = a; this.b = b; }
+        mutating func scale(k: Double): Void { this.a *= k; this.b *= k; }
+      }
+
+      func swap(inout x: Double, inout y: Double): Void {
+        let tmp = x;
+        x = y;
+        y = tmp;
+      }
+
+      // Forwarding inout + returning a value + early return
+      func clampAndRecord(inout v: Double, lo: Double, hi: Double): Boolean {
+        if v < lo { v = lo; return true; }
+        if v > hi { v = hi; return true; }
+        return false;
+      }
+
+      func scalePair(inout p: Pair, k: Double): Double {
+        p.scale(k);
+        swap(inout p.a, inout p.b);
+        return p.a + p.b;
+      }
+
+      // Globals
+      let gx = 3.0;
+      let gy = 7.0;
+      swap(inout gx, inout gy);
+
+      // Struct fields & mutating methods inside inout callee
+      let pair = Pair(2.0, 5.0);
+      let pairSum = scalePair(inout pair, 3.0); // (6, 15) -> swapped to (15, 6), sum = 21
+
+      // Matrix row swap & in-place row scaling
+      let M = <1.0, 2.0; 3.0, 4.0>;
+      func swapRows(inout r1: Vector<Double>, inout r2: Vector<Double>): Void {
+        let tmp = r1;
+        r1 = r2;
+        r2 = tmp;
+      }
+      swapRows(inout M[0], inout M[1]);
+      let m00 = M[0, 0];
+      let m10 = M[1, 0];
+
+      // Index expression evaluated exactly once
+      let idxCalls = 0;
+      func pickIdx(): Int { idxCalls++; return 1; }
+      let nums = [10.0, 20.0, 30.0];
+      let clamped = clampAndRecord(inout nums[pickIdx()], 0.0, 15.0);
+      let num1 = nums[1];
+
+      // First-class function & lambda with inout
+      let fn: (inout Double, inout Double) -> Void = swap;
+      let lx = 1.0;
+      let ly = 9.0;
+      fn(inout lx, inout ly);
+      let bump: (inout Double) -> Void = (inout v) => { v += 0.5; };
+      bump(inout lx);
+    `);
+
+    expect(vm.getGlobal("gx")).toEqual({ kind: "Double", value: 7 });
+    expect(vm.getGlobal("gy")).toEqual({ kind: "Double", value: 3 });
+    expect(vm.getGlobal("pairSum")).toEqual({ kind: "Double", value: 21 });
+    expect(vm.getGlobal("pair")).toMatchObject({
+      kind: "Instance",
+      fields: new Map([
+        ["a", { kind: "Double", value: 15 }],
+        ["b", { kind: "Double", value: 6 }],
+      ]),
+    });
+    expect(vm.getGlobal("m00")).toEqual({ kind: "Double", value: 3 });
+    expect(vm.getGlobal("m10")).toEqual({ kind: "Double", value: 1 });
+    expect(vm.getGlobal("idxCalls")).toEqual({ kind: "Int", value: 1 });
+    expect(vm.getGlobal("clamped")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("num1")).toEqual({ kind: "Double", value: 15 });
+    expect(vm.getGlobal("lx")).toEqual({ kind: "Double", value: 9.5 });
+    expect(vm.getGlobal("ly")).toEqual({ kind: "Double", value: 1 });
+  });
+
+  it("does not write back partial inout mutations when the callee throws an exception", () => {
+    const { vm } = runQED(`
+      func riskyUpdate(inout x: Int): Void throws ValueError {
+        x = 999;
+        throw ValueError("abort");
+      }
+
+      let val = 42;
+      let caught = try {
+        riskyUpdate(inout val);
+        false
+      } catch {
+        _: ValueError => true
+      };
+    `);
+
+    expect(vm.getGlobal("caught")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("val")).toEqual({ kind: "Int", value: 42 });
+  });
+});
+
 describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
   it("executes Vector & Matrix algebra, cross product, transpose, det, inv, and powers", () => {
     const { vm } = runQED(`

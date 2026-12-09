@@ -100,6 +100,7 @@ export enum OpCode {
   CALL,               // [u8 argCount]         call callee with argCount args
   RETURN,             // []                    return top of stack from current frame
   CLONE,              // []                    pop val -> push cloneValue(val)
+  MAKE_INOUT,         // []                    pop val -> push InoutBox(cloneValue(val))
   STRUCT,             // [u16 nameIdx]         push new Struct
   TRAIT,              // [u16 nameIdx]         push new Trait
   ENUM,               // [u16 nameIdx]                  push new Enum
@@ -210,6 +211,7 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.CALL]: { name: "CALL", operands: "u8" },
   [OpCode.RETURN]: { name: "RETURN", operands: "none" },
   [OpCode.CLONE]: { name: "CLONE", operands: "none" },
+  [OpCode.MAKE_INOUT]: { name: "MAKE_INOUT", operands: "none" },
   [OpCode.STRUCT]: { name: "STRUCT", operands: "const16" },
   [OpCode.TRAIT]: { name: "TRAIT", operands: "const16" },
   [OpCode.ATTACH_TRAIT]: { name: "ATTACH_TRAIT", operands: "const16" },

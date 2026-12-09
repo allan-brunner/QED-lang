@@ -169,16 +169,32 @@ export class VM {
             break;
           }
 
+          case OpCode.MAKE_INOUT:
+            this.stack.push({ kind: "InoutBox", value: cloneValue(this.pop(loc)) });
+            break;
+
           case OpCode.GET_LOCAL: {
             const slot = readU16();
-            pushOrAutoInvoke(frame.locals[slot], loc);
+            const raw = frame.locals[slot];
+            pushOrAutoInvoke(raw.kind === "InoutBox" ? raw.value : raw, loc);
             break;
           }
           case OpCode.SET_LOCAL: {
             const slot = readU16();
-            const val = cloneValue(this.pop(loc));
-            frame.locals[slot] = val;
-            this.stack.push(cloneValue(val));
+            const rawVal = this.pop(loc);
+            if (rawVal.kind === "InoutBox") {
+              frame.locals[slot] = rawVal;
+              this.stack.push(rawVal);
+            } else {
+              const val = cloneValue(rawVal);
+              const existing = frame.locals[slot];
+              if (existing && existing.kind === "InoutBox") {
+                existing.value = val;
+              } else {
+                frame.locals[slot] = val;
+              }
+              this.stack.push(cloneValue(val));
+            }
             break;
           }
           case OpCode.GET_UPVALUE: {

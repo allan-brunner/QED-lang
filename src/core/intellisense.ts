@@ -22,6 +22,7 @@ const KEYWORD_DOCS: ReadonlyArray<readonly [string, string]> = [
   ["let", "Declares a mutable variable or struct field."],
   ["const", "Declares an immutable constant or struct field."],
   ["func", "Declares a function or struct method."],
+  ["inout", "Marks a mutable copy-in/copy-out parameter and call-site argument."],
   ["struct", "Declares a value-semantic struct type."],
   ["trait", "Declares an interface/trait contract implemented by structs."],
   ["enum", "Declares a closed tagged union type with unit and named-field variants."],
@@ -83,7 +84,11 @@ export interface CompletionResult {
 }
 
 function formatOverloadDetail(ov: FuncOverload): string {
-  const params = ov.hasParens ? `(${ov.params.map(typeToString).join(", ")})` : "";
+  const params = ov.hasParens
+    ? `(${ov.params
+      .map((p, i) => (ov.inoutParams?.[i] ? `inout ${typeToString(p)}` : typeToString(p)))
+      .join(", ")})`
+    : "";
   const ret = ov.returnType ? `: ${typeToString(ov.returnType)}` : "";
   return `${params}${ret}`;
 }

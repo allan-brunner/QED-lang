@@ -262,4 +262,22 @@ describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
     const hShorthandUse = getHover(code, 14, 24);
     expect(hShorthandUse?.signature).toBe("const sub02: Item");
   });
+
+  it("displays 'inout' modifiers on parameter and function hover signatures", () => {
+    const code = [
+      `/// Swaps two integers.`,
+      `func swap(inout a: Int, inout b: Int): Void {`,
+      `  let t = a; a = b; b = t;`,
+      `}`,
+      `let x = 1; let y = 2;`,
+      `swap(inout x, inout y);`,
+    ].join("\n");
+
+    const hParam = getHover(code, 2, 17); // `a` in param list
+    expect(hParam?.signature).toBe("inout a: Int");
+
+    const hCall = getHover(code, 6, 2); // `swap` at call site
+    expect(hCall?.signature).toBe("func swap(inout Int, inout Int): Void");
+    expect(hCall?.doc).toBe("Swaps two integers.");
+  });
 });
