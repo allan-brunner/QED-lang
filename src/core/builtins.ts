@@ -10,6 +10,7 @@ export interface BuiltinMemberInfo {
 
 const MathErrorType: Type = { kind: "Struct", name: "MathError" };
 const ValueErrorType: Type = { kind: "Struct", name: "ValueError" };
+const BoundsErrorType: Type = { kind: "Struct", name: "BoundsError" };
 
 const fn = (
   params: readonly Type[],
@@ -61,9 +62,11 @@ function defineModule(
 }
 
 export const BUILTIN_MODULE_DOCS: ReadonlyMap<string, string> = new Map([
-  ["io", "Standard console I/O and file reading (`print`, `println`, `input`, `readFile`, `readLines`, `fileExists`)."],
-  ["math", "Mathematical constants (`π`, `e`, `τ`) and real/integer functions."],
-  ["linalg", "Linear algebra constructors and solvers (`identity`, `zeros`, `ones`, `zeroVec`, `solve`)."],
+  ["io", "Standard console I/O and file access (`print`, `println`, `input`, `readFile`, `readLines`, `writeFile`, `appendFile`, `fileExists`)."],
+  ["math", "Mathematical constants (`π`, `e`, `τ`), trig/hyperbolic, logs, rounding, and combinatorics."],
+  ["linalg", "Linear algebra constructors, decompositions, and solvers (`identity`, `zeros`, `ones`, `zeroVec`, `linspace`, `diag`, `outer`, `rank`, `solve`)."],
+  ["stats", "Descriptive statistics on numeric vectors (`mean`, `median`, `variance`, `sampleVariance`, `stddev`, `quantile`, `cov`, `corr`)."],
+  ["random", "Seedable PRNG and distributions (`seed`, `rand`, `randRange`, `randInt`, `randNormal`, `randVec`)."],
   ["analysis", "Numerical calculus, root finding & system solvers (`deriv`, `nthDeriv`, `diff`, `integrate`, `findZero`, `newton`, `grad`, `jacobian`, `hessian`, `solveSystem`, `leastSquares`)."],
   ["plot", "2D function curves, complex curves, and scatter plots rendered in the IDE (`plot`, `plotFunc`, `plotComplex`, `scatter`, `plotLine`, `clearPlot`)."],
 ]);
@@ -112,10 +115,15 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
         asin: constSym(fn([Types.Double], Types.Double), "Arcsine in radians, returning a value in [-π/2, π/2]."),
         acos: constSym(fn([Types.Double], Types.Double), "Arccosine in radians, returning a value in [0, π]."),
         atan: constSym(fn([Types.Double], Types.Double), "Arctangent in radians, returning a value in [-π/2, π/2]."),
+        sinh: constSym(fn([Types.Double], Types.Double), "Hyperbolic sine of `x`."),
+        cosh: constSym(fn([Types.Double], Types.Double), "Hyperbolic cosine of `x`."),
+        tanh: constSym(fn([Types.Double], Types.Double), "Hyperbolic tangent of `x`."),
         atan2: constSym(fn([Types.Double, Types.Double], Types.Double), "Angle in radians between the positive x-axis and `(x, y)` using `atan2(y, x)`."),
         exp: constSym(fn([Types.Double], Types.Double), "Exponential function e^x."),
         ln: constSym(fn([Types.Double], Types.Double), "Natural logarithm (base e)."),
         log10: constSym(fn([Types.Double], Types.Double), "Base-10 logarithm."),
+        log2: constSym(fn([Types.Double], Types.Double), "Base-2 logarithm."),
+        log: constSym(fn([Types.Double, Types.Double], Types.Double, MathErrorType), "Logarithm of `x` with custom `base` (throws `MathError` if `x <= 0`, `base <= 0`, or `base == 1`)."),
 
         floor: constSym(fn([Types.Double], Types.Int), "Largest integer less than or equal to `x`."),
         ceil: constSym(fn([Types.Double], Types.Int), "Smallest integer greater than or equal to `x`."),
@@ -124,6 +132,12 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
         lcm: constSym(fn([Types.Int, Types.Int], Types.Int), "Least common multiple of two integers."),
         min: constSym(fn([Types.Double, Types.Double], Types.Double), "Smaller of two real numbers."),
         max: constSym(fn([Types.Double, Types.Double], Types.Double), "Larger of two real numbers."),
+        hypot: constSym(fn([Types.Double, Types.Double], Types.Double), "Euclidean hypotenuse `√(x² + y²)` without intermediate overflow."),
+        clamp: constSym(fn([Types.Double, Types.Double, Types.Double], Types.Double, ValueErrorType), "Clamps `x` to `[lo, hi]` (throws `ValueError` if `lo > hi`)."),
+        sign: constSym(fn([Types.Double], Types.Int), "Returns `-1`, `0`, or `1` indicating the sign of `x`."),
+        comb: constSym(fn([Types.Int, Types.Int], Types.Int, MathErrorType), "Binomial coefficient `C(n, k)` (throws `MathError` if `n < 0` or `k < 0`)."),
+        perm: constSym(fn([Types.Int, Types.Int], Types.Int, MathErrorType), "Number of `k`-permutations `P(n, k)` (throws `MathError` if `n < 0` or `k < 0`)."),
+        isPrime: constSym(fn([Types.Int], Types.Boolean), "Returns `true` if `n` is a prime integer."),
       }),
     ],
     [
@@ -140,6 +154,26 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
             MathErrorType
           ),
           "Solves the linear system `A * x = b` (exact LU for square, QR least-squares for overdetermined, minimum-norm for underdetermined; throws `MathError` if singular or rank-deficient)."
+        ),
+        linspace: constSym(
+          fn([Types.Double, Types.Double, Types.Int], { kind: "Vector", element: Types.Double }, ValueErrorType),
+          "Creates a vector of `n` evenly spaced values from `start` to `end` inclusive (throws `ValueError` if `n < 0`)."
+        ),
+        diag: constSym(
+          fn([{ kind: "Vector", element: Types.Double }], { kind: "Matrix", element: Types.Double }, MathErrorType),
+          "Constructs a square diagonal matrix from vector `v` (throws `MathError` if `v` is empty)."
+        ),
+        outer: constSym(
+          fn(
+            [{ kind: "Vector", element: Types.Double }, { kind: "Vector", element: Types.Double }],
+            { kind: "Matrix", element: Types.Double },
+            MathErrorType
+          ),
+          "Computes the outer product matrix `u ⊗ v` with entries `u[i] * v[j]` (throws `MathError` if either vector is empty)."
+        ),
+        rank: constSym(
+          fn([{ kind: "Matrix", element: Types.Double }], Types.Int),
+          "Computes the numerical rank of real matrix `A`."
         ),
       }),
     ],
@@ -238,6 +272,14 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
           fn([Types.String], Types.Boolean),
           "Returns `true` if a readable file exists at `path`."
         ),
+        writeFile: constSym(
+          fn([Types.String, Types.String], Types.Void, ValueErrorType),
+          "Writes UTF-8 text to `path`, creating or overwriting the file (throws `ValueError` if writing fails)."
+        ),
+        appendFile: constSym(
+          fn([Types.String, Types.String], Types.Void, ValueErrorType),
+          "Appends UTF-8 text to `path`, creating the file if it does not exist (throws `ValueError` if writing fails)."
+        ),
       }),
     ],
     [
@@ -272,6 +314,33 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
           ),
         });
       })(),
+    ],
+    [
+      "stats",
+      (() => {
+        const vecD: Type = { kind: "Vector", element: Types.Double };
+        return defineModule({
+          mean: constSym(fn([vecD], Types.Double, MathErrorType), "Arithmetic mean of a non-empty vector."),
+          median: constSym(fn([vecD], Types.Double, MathErrorType), "Median (50th percentile) of a non-empty vector."),
+          variance: constSym(fn([vecD], Types.Double, MathErrorType), "Population variance `1/n · Σ(x_i - μ)²`."),
+          sampleVariance: constSym(fn([vecD], Types.Double, MathErrorType), "Unbiased sample variance `1/(n-1) · Σ(x_i - μ)²` (requires `n >= 2`)."),
+          stddev: constSym(fn([vecD], Types.Double, MathErrorType), "Population standard deviation `√variance(v)`."),
+          quantile: constSym(fn([vecD, Types.Double], Types.Double, MathErrorType), "Linearly interpolated quantile at probability `p` in `[0, 1]`."),
+          cov: constSym(fn([vecD, vecD], Types.Double, MathErrorType), "Population covariance between two equal-length non-empty vectors."),
+          corr: constSym(fn([vecD, vecD], Types.Double, MathErrorType), "Pearson correlation coefficient in `[-1, 1]` between two equal-length vectors."),
+        });
+      })(),
+    ],
+    [
+      "random",
+      defineModule({
+        seed: constSym(fn([Types.Int], Types.Void), "Seeds the pseudo-random number generator for reproducible sequences."),
+        rand: constSym(fn([], Types.Double), "Returns a uniform random `Double` in `[0, 1)`."),
+        randRange: constSym(fn([Types.Double, Types.Double], Types.Double, ValueErrorType), "Returns a uniform random `Double` in `[lo, hi)` (throws `ValueError` if `lo > hi`)."),
+        randInt: constSym(fn([Types.Int, Types.Int], Types.Int, ValueErrorType), "Returns a uniform random `Int` in `[lo, hi]` inclusive (throws `ValueError` if `lo > hi`)."),
+        randNormal: constSym(fn([Types.Double, Types.Double], Types.Double, ValueErrorType), "Samples a Gaussian normal variable `N(mean, stddev²)` (throws `ValueError` if `stddev < 0`)."),
+        randVec: constSym(fn([Types.Int], { kind: "Vector", element: Types.Double }, ValueErrorType), "Returns a `Vector<Double>` of `n` uniform random values in `[0, 1)`."),
+      }),
     ],
   ]);
 
@@ -325,6 +394,11 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "toDouble", type: Types.Double, doc: "Parses a floating-point string into a `Double` (throws `ValueError` if invalid)." },
       { name: "replace", type: fn([Types.String, Types.String], Types.String), doc: "Replaces all occurrences of `search` with `replacement`." },
       { name: "indexOf", type: fn([Types.String], Types.Int), doc: "Returns the first index of `substring`, or `-1` if not found." },
+      { name: "trimStart", type: Types.String, doc: "Removes leading whitespace." },
+      { name: "trimEnd", type: Types.String, doc: "Removes trailing whitespace." },
+      { name: "repeat", type: fn([Types.Int], Types.String, ValueErrorType), doc: "Repeats this string `n` times (throws `ValueError` if `n < 0`)." },
+      { name: "padLeft", type: fn([Types.Int, Types.String], Types.String), doc: "Pads the start of the string with `fill` until it reaches `width`." },
+      { name: "padRight", type: fn([Types.Int, Types.String], Types.String), doc: "Pads the end of the string with `fill` until it reaches `width`." },
     );
   } else if (objType.kind === "Vector") {
     const isComplex = objType.element.kind === "Primitive" && objType.element.name === "Complex";
@@ -342,6 +416,15 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "all", type: fn([fn([objType.element], Types.Boolean)], Types.Boolean), doc: "Returns `true` if every element satisfies `pred`." },
       { name: "forEach", type: fn([fn([objType.element], Types.Void)], Types.Void), doc: "Invokes `fn` on each element in order." },
       { name: "appending", type: fn([objType.element], objType), doc: "Returns a new vector with the element appended (works on `const` vectors)." },
+      { name: "prod", type: objType.element, doc: "Product of all vector components (returns 1 for an empty vector)." },
+      { name: "mean", type: isComplex ? Types.Complex : Types.Double, doc: "Arithmetic mean of all vector components (throws `MathError` if empty)." },
+      ...(isOrdered(objType.element)
+        ? [
+          { name: "min", type: objType.element, doc: "Minimum component of the vector (throws `ValueError` if empty)." },
+          { name: "max", type: objType.element, doc: "Maximum component of the vector (throws `ValueError` if empty)." },
+        ]
+        : []),
+      { name: "count", type: fn([fn([objType.element], Types.Boolean)], Types.Int), doc: "Counts how many elements satisfy `pred`." },
     );
   } else if (objType.kind === "Matrix") {
     const isComplex = objType.element.kind === "Primitive" && objType.element.name === "Complex";
@@ -375,6 +458,14 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "forEach", type: fn([fn([objType.element], Types.Void)], Types.Void), doc: "Invokes `fn` on each element in order." },
       { name: "appending", type: fn([objType.element], objType), doc: "Returns a new list with the element appended (works on `const` lists)." },
       { name: "concat", type: fn([objType], objType), doc: "Returns a new list concatenating this list with `other`." },
+      { name: "join", type: fn([Types.String], Types.String), doc: "Formats each element with `.toString` and joins them with `sep`." },
+      { name: "indexOf", type: fn([objType.element], Types.Int), doc: "Returns the index of the first equal element, or `-1` if not found." },
+      { name: "insert", type: fn([Types.Int, objType.element], Types.Void, BoundsErrorType), doc: "Inserts `item` at `index` (throws `BoundsError` if out of `[0, length]`).", mutating: true },
+      { name: "removeAt", type: fn([Types.Int], objType.element, BoundsErrorType), doc: "Removes and returns the element at `index` (throws `BoundsError` if out of bounds).", mutating: true },
+      { name: "take", type: fn([Types.Int], objType), doc: "Returns a new list containing at most the first `n` elements." },
+      { name: "drop", type: fn([Types.Int], objType), doc: "Returns a new list skipping the first `n` elements." },
+      { name: "count", type: fn([fn([objType.element], Types.Boolean)], Types.Int), doc: "Counts how many elements satisfy `pred`." },
+      { name: "clear", type: fn([], Types.Void), doc: "Removes all elements from the list.", mutating: true },
       ...(isOrdered(objType.element)
         ? [{ name: "sorted", type: fn([], objType), doc: "Returns a new list sorted in ascending order." }]
         : []),
@@ -392,6 +483,8 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "any", type: fn([fn([objType.element], Types.Boolean)], Types.Boolean), doc: "Returns `true` if any element satisfies `pred`." },
       { name: "all", type: fn([fn([objType.element], Types.Boolean)], Types.Boolean), doc: "Returns `true` if every element satisfies `pred`." },
       { name: "forEach", type: fn([fn([objType.element], Types.Void)], Types.Void), doc: "Invokes `fn` on each element." },
+      { name: "count", type: fn([fn([objType.element], Types.Boolean)], Types.Int), doc: "Counts how many elements satisfy `pred`." },
+      { name: "clear", type: fn([], Types.Void), doc: "Removes all elements from the set.", mutating: true },
     );
   } else if (objType.kind === "Deque") {
     members.push(
@@ -403,7 +496,8 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "pushBack", type: fn([objType.element], Types.Void), doc: "Appends an element at the back.", mutating: true },
       { name: "popFront", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the front element, or `None` if empty.", mutating: true },
       { name: "popBack", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the back element, or `None` if empty.", mutating: true },
-      { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether an equal element is in the deque." }
+      { name: "contains", type: fn([objType.element], Types.Boolean), doc: "Checks whether an equal element is in the deque." },
+      { name: "clear", type: fn([], Types.Void), doc: "Removes all elements from the deque.", mutating: true },
     );
   } else if (objType.kind === "Heap") {
     members.push(
@@ -412,7 +506,8 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "peek", type: optionalOf(objType.element), doc: "Smallest element without removing it, or `None` if empty." },
       { name: "push", type: fn([objType.element], Types.Void), doc: "Inserts an element while maintaining min-heap order.", mutating: true },
       { name: "pop", type: fn([], optionalOf(objType.element)), doc: "Removes and returns the smallest element, or `None` if empty.", mutating: true },
-      { name: "toList", type: fn([], { kind: "List", element: objType.element }), doc: "Returns all elements in ascending sorted order." }
+      { name: "toList", type: fn([], { kind: "List", element: objType.element }), doc: "Returns all elements in ascending sorted order." },
+      { name: "clear", type: fn([], Types.Void), doc: "Removes all elements from the heap.", mutating: true },
     );
   } else if (objType.kind === "Map") {
     members.push(
@@ -423,7 +518,8 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "get", type: fn([objType.key], optionalOf(objType.value)), doc: "Returns the value for `key` as an optional, or `None`." },
       { name: "remove", type: fn([objType.key], optionalOf(objType.value)), doc: "Deletes `key` and returns its previous value, or `None`.", mutating: true },
       { name: "set", type: fn([objType.key, objType.value], Types.Void), doc: "Inserts or updates the value for `key`.", mutating: true },
-      { name: "has", type: fn([objType.key], Types.Boolean), doc: "True if `key` exists in the map." }
+      { name: "has", type: fn([objType.key], Types.Boolean), doc: "True if `key` exists in the map." },
+      { name: "clear", type: fn([], Types.Void), doc: "Removes all elements from the set.", mutating: true },
     );
   }
 

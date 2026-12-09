@@ -2732,6 +2732,15 @@ export class TypeChecker {
       return Types.Boolean;
     }
 
+    if (prop === "count" && (objType.kind === "List" || objType.kind === "Vector" || objType.kind === "Set")) {
+      if (expr.args.length !== 1) {
+        throw new TypeCheckError(`Expected 1 argument for 'count', got ${expr.args.length}.`, expr.token);
+      }
+      checkCallback(expr.args[0], [elemType], Types.Boolean);
+      recordMethodHover(`${typeToString(objType)}.count((${typeToString(elemType)}) -> Boolean): Int`);
+      return Types.Int;
+    }
+
     if (prop === "find" && objType.kind === "List") {
       if (expr.args.length !== 1) {
         throw new TypeCheckError(`Expected 1 argument for 'find', got ${expr.args.length}.`, expr.token);

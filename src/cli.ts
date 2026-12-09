@@ -98,6 +98,11 @@ function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: bo
         }
         return undefined;
       },
+      writeFile: (filePath, content, append) => {
+        const target = path.resolve(scriptDir, filePath);
+        if (append) fs.appendFileSync(target, content, "utf-8");
+        else fs.writeFileSync(target, content, "utf-8");
+      },
     });
     vm.run(proto);
   } catch (err) {
@@ -120,6 +125,18 @@ function startRepl(initialDisasm: boolean): void {
       stdout: (chunk) => {
         process.stdout.write(chunk);
         if (chunk.length > 0) endsWithNewline = chunk.endsWith("\n");
+      },
+      readFile: (filePath) => {
+        const target = path.resolve(process.cwd(), filePath);
+        if (fs.existsSync(target) && fs.statSync(target).isFile()) {
+          return fs.readFileSync(target, "utf-8");
+        }
+        return undefined;
+      },
+      writeFile: (filePath, content, append) => {
+        const target = path.resolve(process.cwd(), filePath);
+        if (append) fs.appendFileSync(target, content, "utf-8");
+        else fs.writeFileSync(target, content, "utf-8");
       },
     });
   let vm = makeVm();
