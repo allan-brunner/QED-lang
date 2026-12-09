@@ -115,6 +115,7 @@ export type Stmt =
     readonly visibility?: Visibility;
     readonly isStatic?: boolean;
     readonly isMutating?: boolean;
+    readonly isOperator?: boolean;
     readonly identifier: Token;
     readonly hasParens: boolean;
     readonly params: readonly FuncParam[];

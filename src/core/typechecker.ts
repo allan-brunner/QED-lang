@@ -15,6 +15,12 @@ export type ModuleLoader = (importPath: string) => {
   readonly diagnostics: readonly Diagnostic[]
 } | undefined;
 
+export interface ResolvedOperator {
+  readonly ownerName: string;
+  readonly mangledName: string;
+  readonly negate?: boolean;
+}
+
 interface ModuleExports {
   readonly symbols: Map<string, SymbolEntry>;
   readonly structs: Map<string, StructInfo>;
@@ -23,6 +29,7 @@ interface ModuleExports {
   readonly modules: Map<string, readonly Stmt[]>;
   readonly exprTypes: Map<Expr, Type>;
   readonly resolvedNames: Map<Stmt | Expr, string>;
+  readonly resolvedOperators: Map<Expr, ResolvedOperator>;
   readonly coercions: Map<Expr, NumericPrimitiveName>;
 }
 
@@ -279,6 +286,8 @@ export class TypeChecker {
   private currentMethodName?: string;
   public readonly resolvedNames = new Map<Stmt | Expr, string>();
 
+  public readonly resolvedOperators = new Map<Expr, ResolvedOperator>();
+
   private diagnostics: Diagnostic[] = [];
 
   private readonly collectIntelliSense: boolean;
@@ -434,7 +443,6 @@ export class TypeChecker {
       return this.checkExpr(target);
     }
 
-    // MemberAccess: reuse checkAssignTarget's field-mutability & visibility logic
     return this.checkAssignTarget(target, token);
   }
 
@@ -446,7 +454,6 @@ export class TypeChecker {
       if (curr.kind === "Identifier") { parts.push(`id:${curr.name}`); break; }
       if (curr.kind === "ThisExpr") { parts.push("this"); break; }
       if (curr.kind === "MemberAccess") { parts.push(`.${curr.name.lexeme}`); curr = curr.object; continue; }
-      // Indexed elements (e.g. swap(inout xs[i], inout xs[j])) are allowed to share a base container
       return undefined;
     }
     return parts.reverse();
@@ -504,6 +511,7 @@ export class TypeChecker {
   public checkProgram(stmts: readonly Stmt[]): Diagnostic[] {
     this.loadedModules.clear();
     this.coercions.clear();
+    this.resolvedOperators.clear();
     this.diagnostics = [];
     this.hoverEntries.length = 0;
     this.probeResult = undefined;
@@ -682,8 +690,6 @@ export class TypeChecker {
     }
   }
 
-
-
   private hoistTraitMethods(stmt: Extract<Stmt, { kind: "TraitDecl" }>): void {
     const tr = this.traits.get(stmt.identifier.lexeme)!;
     for (const sig of stmt.methods) {
@@ -757,6 +763,7 @@ export class TypeChecker {
         });
       } else if (member.kind === "FuncDecl") {
         const methodName = member.identifier.lexeme;
+        const methodKey = member.isOperator ? `op$${methodName}` : methodName;
         const isStatic = Boolean(member.isStatic);
         const isMutating = Boolean(member.isMutating);
         if (methodName === "init" && (isStatic || isMutating)) {
@@ -780,10 +787,13 @@ export class TypeChecker {
         const throwsType = member.throwsType ? this.resolveErrorType(member.throwsType) : undefined;
         const visibility: Visibility = member.visibility ?? "public";
         const inoutParams = this.extractInoutParams(member.params);
-        const mangledName = hasParens ? mangleFuncName(methodName, params, inoutParams) : methodName;
+        if (member.isOperator) {
+          this.validateOperatorDecl(st.name, member.identifier, params, inoutParams);
+        }
+        const mangledName = hasParens ? mangleFuncName(methodKey, params, inoutParams) : methodKey;
         this.resolvedNames.set(member, mangledName);
+        const list = targetMethods.get(methodKey) ?? [];
 
-        const list = targetMethods.get(methodName) ?? [];
         if (list.length > 0) {
           if (!hasParens || list.some((m) => !m.hasParens)) {
             throw new TypeCheckError(
@@ -812,7 +822,7 @@ export class TypeChecker {
           token: member.identifier,
           doc: member.docComment,
         });
-        targetMethods.set(methodName, list);
+        targetMethods.set(methodKey, list);
       }
     }
   }
@@ -859,6 +869,7 @@ export class TypeChecker {
         });
       } else if (member.kind === "FuncDecl") {
         const methodName = member.identifier.lexeme;
+        const methodKey = member.isOperator ? `op$${methodName}` : methodName;
         const isStatic = Boolean(member.isStatic);
         if (isStatic && (en.variants.has(methodName) || en.staticFields.has(methodName))) {
           throw new TypeCheckError(`Duplicate static member '${methodName}' in enum '${en.name}'.`, member.identifier);
@@ -869,11 +880,14 @@ export class TypeChecker {
         const throwsType = member.throwsType ? this.resolveErrorType(member.throwsType) : undefined;
         const visibility: Visibility = member.visibility ?? "public";
         const inoutParams = this.extractInoutParams(member.params);
-        const mangledName = hasParens ? mangleFuncName(methodName, params, inoutParams) : methodName;
+        if (member.isOperator) {
+          this.validateOperatorDecl(en.name, member.identifier, params, inoutParams);
+        }
+        const mangledName = hasParens ? mangleFuncName(methodKey, params, inoutParams) : methodKey;
         this.resolvedNames.set(member, mangledName);
 
         const targetMethods = isStatic ? en.staticMethods : en.methods;
-        const list = targetMethods.get(methodName) ?? [];
+        const list = targetMethods.get(methodKey) ?? [];
         if (list.length > 0) {
           if (!hasParens || list.some((m) => !m.hasParens)) {
             throw new TypeCheckError(
@@ -902,7 +916,7 @@ export class TypeChecker {
           token: member.identifier,
           doc: member.docComment,
         });
-        targetMethods.set(methodName, list);
+        targetMethods.set(methodKey, list);
       }
     }
   }
@@ -1121,6 +1135,7 @@ export class TypeChecker {
           modules: modMap,
           exprTypes: new Map(child.exprTypes),
           resolvedNames: new Map(child.resolvedNames),
+          resolvedOperators: new Map(child.resolvedOperators),
           coercions: new Map(child.coercions)
         };
         if (loadDiags.length === 0 && childDiags.length === 0) {
@@ -1142,6 +1157,8 @@ export class TypeChecker {
     for (const [node, mangled] of exports.resolvedNames) {
       this.resolvedNames.set(node, mangled);
     }
+    for (const [expr, op] of exports.resolvedOperators)
+      this.resolvedOperators.set(expr, op);
     for (const [expr, tag] of exports.coercions) {
       this.coercions.set(expr, tag);
     }
@@ -1217,6 +1234,149 @@ export class TypeChecker {
     }
   }
 
+  private lookupOperatorOverload(
+    opLexeme: string,
+    argTypes: readonly Type[],
+    argExprs: readonly (Expr | undefined)[],
+    opToken: Token
+  ): MethodInfo | undefined {
+    const owners = new Set<string>();
+    for (const t of argTypes) {
+      if (t.kind === "Struct" || t.kind === "Enum") owners.add(t.name);
+    }
+    if (owners.size === 0) return undefined;
+
+    const opKey = `op$${opLexeme}`;
+    const candidates: MethodInfo[] = [];
+    for (const ownerName of owners) {
+      const owner = this.structs.get(ownerName) ?? this.enums.get(ownerName);
+      const list = owner?.staticMethods.get(opKey);
+      if (!list) continue;
+      for (const m of list) {
+        if (m.params.length === argTypes.length) candidates.push(m);
+      }
+    }
+    if (candidates.length === 0) return undefined;
+
+    const viable = candidates.filter((c) =>
+      argTypes.every((argT, i) => isAssignable(argT, c.params[i], this.conformsTo))
+    );
+    if (viable.length === 0) return undefined;
+
+    let chosen: MethodInfo | undefined;
+    if (viable.length === 1) {
+      chosen = viable[0];
+    } else {
+      const best = viable.filter((cand) =>
+        viable.every(
+          (other) =>
+            other === cand ||
+            (this.isAtLeastAsSpecific(cand, other) && !this.isAtLeastAsSpecific(other, cand))
+        )
+      );
+      if (best.length === 1) chosen = best[0];
+    }
+
+    if (!chosen) {
+      const got = argTypes.map(typeToString).join(", ");
+      throw new TypeCheckError(
+        `Ambiguous overload for operator '${opLexeme}' with operand type(s) (${got}).`,
+        opToken
+      );
+    }
+
+    this.assertMemberAccessible(chosen.visibility, chosen.declaringStruct, "method", opLexeme, opToken);
+    if (chosen.returnType === undefined) {
+      throw new TypeCheckError(
+        `Operator '${opLexeme}' on '${chosen.declaringStruct}' is referenced before its return type is inferred; add an explicit return type.`,
+        opToken
+      );
+    }
+    if (chosen.throwsType) this.recordThrownError(chosen.throwsType, opToken);
+    for (let i = 0; i < argExprs.length; i++) {
+      if (argExprs[i]) this.recordCoercion(argExprs[i]!, argTypes[i], chosen.params[i]);
+    }
+    this.recordHover(
+      opToken,
+      "method",
+      this.formatOverloadSig(`${chosen.declaringStruct}.${opLexeme}`, chosen, "static func "),
+      chosen.doc
+    );
+    return chosen;
+  }
+
+  private resolveBinaryOperator(
+    expr: Expr,
+    op: Token,
+    left: Type,
+    right: Type,
+    leftExpr?: Expr,
+    rightExpr?: Expr
+  ): Type | undefined {
+    const direct = this.lookupOperatorOverload(op.lexeme, [left, right], [leftExpr, rightExpr], op);
+    if (direct) {
+      this.resolvedOperators.set(expr, {
+        ownerName: direct.declaringStruct,
+        mangledName: direct.mangledName,
+      });
+      return direct.returnType!;
+    }
+
+    if (op.type === TokenType.BANG_EQUAL) {
+      const eqOp = this.lookupOperatorOverload("==", [left, right], [leftExpr, rightExpr], op);
+      if (eqOp) {
+        this.resolvedOperators.set(expr, {
+          ownerName: eqOp.declaringStruct,
+          mangledName: eqOp.mangledName,
+          negate: true,
+        });
+        return Types.Boolean;
+      }
+    }
+
+    return undefined;
+  }
+
+  private resolveUnaryOperator(
+    expr: Expr,
+    op: Token,
+    operand: Type,
+    operandExpr: Expr
+  ): Type | undefined {
+    const lexeme = op.type === TokenType.NOT ? "!" : op.lexeme;
+    const found = this.lookupOperatorOverload(lexeme, [operand], [operandExpr], op);
+    if (!found) return undefined;
+    this.resolvedOperators.set(expr, {
+      ownerName: found.declaringStruct,
+      mangledName: found.mangledName,
+    });
+    return found.returnType!;
+  }
+
+  private resolveApproxEqualOperator(
+    expr: Expr,
+    op: Token,
+    left: Type,
+    right: Type,
+    tol: Type,
+    leftExpr: Expr,
+    rightExpr: Expr,
+    tolExpr: Expr
+  ): Type | undefined {
+    const found = this.lookupOperatorOverload(
+      "~=",
+      [left, right, tol],
+      [leftExpr, rightExpr, tolExpr],
+      op
+    );
+    if (!found) return undefined;
+    this.resolvedOperators.set(expr, {
+      ownerName: found.declaringStruct,
+      mangledName: found.mangledName,
+    });
+    return found.returnType!;
+  }
+
   private resolveFuncParams(stmt: Extract<Stmt, { kind: "FuncDecl" }>): Type[] {
     return stmt.params.map((p) => {
       if (!p.typeAnnotation) {
@@ -1233,7 +1393,7 @@ export class TypeChecker {
     const t = this.resolveTypeNode(node);
     if (!this.isErrorType(t)) {
       throw new TypeCheckError(
-        `Error type must be 'Error' or a subclass of 'Error', got '${typeToString(t)}'.`,
+        `Error type must be 'Error' or a type conforming of 'Error', got '${typeToString(t)}'.`,
         node.kind === "NamedType" ? node.name : SYNTH_TOKEN
       );
     }
@@ -1649,8 +1809,9 @@ export class TypeChecker {
     const declaredThrows = stmt.throwsType ? this.resolveErrorType(stmt.throwsType) : undefined;
     const visibility: Visibility = isMethod ? (stmt.visibility ?? "public") : "public";
     const inoutParams = this.extractInoutParams(stmt.params);
+    const methodKey = stmt.isOperator ? `op$${name}` : name;
     const mangledName =
-      isMethod && !stmt.hasParens ? name : mangleFuncName(name, paramTypes, inoutParams);
+      isMethod && !stmt.hasParens ? methodKey : mangleFuncName(methodKey, paramTypes, inoutParams);
     this.resolvedNames.set(stmt, mangledName);
 
     const prevMutating = this.inMutatingMethod;
@@ -1779,6 +1940,19 @@ export class TypeChecker {
       }
     }
 
+    const checkOpReturn = (ret: Type): void => {
+      if (
+        stmt.isOperator &&
+        (name === "==" || name === "!=" || name === "~=") &&
+        !(ret.kind === "Primitive" && ret.name === "Boolean")
+      ) {
+        throw new TypeCheckError(
+          `Operator '${name}' must return 'Boolean', got '${typeToString(ret)}'.`,
+          stmt.identifier
+        );
+      }
+    };
+
     if (declaredReturn) {
       if (!isAssignable(bodyType, declaredReturn, this.conformsTo)) {
         throw new TypeCheckError(
@@ -1787,6 +1961,7 @@ export class TypeChecker {
         );
       }
       this.recordCoercion(stmt.body, bodyType, declaredReturn);
+      checkOpReturn(declaredReturn);
       return;
     }
 
@@ -1817,7 +1992,9 @@ export class TypeChecker {
     const ownerType = this.currentStruct ?? this.currentEnum;
     if (isMethod && ownerType) {
       const table = stmt.isStatic ? ownerType.staticMethods : ownerType.methods;
-      const list = table.get(name);
+
+      checkOpReturn(inferred)
+      const list = table.get(methodKey);
       const target = list?.find((m) => m.mangledName === mangledName);
       if (target) target.returnType = inferred;
     } else {
@@ -3278,7 +3455,9 @@ export class TypeChecker {
       case "CompoundAssign": {
         const targetType = this.checkAssignTarget(expr.target, expr.token);
         const valueType = this.checkExpr(expr.value);
-        const resultType = this.checkBinary(expr.operator, targetType, valueType);
+        const resultType =
+          this.resolveBinaryOperator(expr, expr.operator, targetType, valueType, undefined, expr.value) ??
+          this.checkBinary(expr.operator, targetType, valueType);
         if (!isAssignable(resultType, targetType, this.conformsTo)) {
           throw new TypeCheckError(
             `Cannot assign result of '${expr.token.lexeme}' ('${typeToString(resultType)}') back to '${typeToString(targetType)}'.`,
@@ -3387,6 +3566,8 @@ export class TypeChecker {
       case "Binary": {
         const left = this.checkExpr(expr.left);
         const right = this.checkExpr(expr.right);
+        const custom = this.resolveBinaryOperator(expr, expr.operator, left, right, expr.left, expr.right);
+        if (custom) return custom;
         return this.checkBinary(expr.operator, left, right);
       }
 
@@ -3394,6 +3575,10 @@ export class TypeChecker {
         const left = this.checkExpr(expr.left);
         const right = this.checkExpr(expr.right);
         const tol = this.checkExpr(expr.tolerance);
+        const custom = this.resolveApproxEqualOperator(
+          expr, expr.operator, left, right, tol, expr.left, expr.right, expr.tolerance
+        );
+        if (custom) return custom;
         if (!isOrderedNumeric(tol)) {
           throw new TypeCheckError(
             `Tolerance for '~=' must be a real numeric type, got '${typeToString(tol)}'.`,
@@ -3409,6 +3594,8 @@ export class TypeChecker {
             ? expected
             : undefined;
         const operand = this.checkExpr(expr.operand, passExpected);
+        const custom = this.resolveUnaryOperator(expr, expr.operator, operand, expr.operand);
+        if (custom) return custom;
         switch (expr.operator.type) {
           case TokenType.PLUS:
           case TokenType.MINUS:
@@ -5000,6 +5187,41 @@ export class TypeChecker {
 
     if (!insideHoisted) {
       tracker.refSites.push({ name: key, display, index: tracker.currentIndex, token });
+    }
+  }
+
+  private validateOperatorDecl(
+    ownerName: string,
+    opToken: Token,
+    params: readonly Type[],
+    inoutParams: readonly boolean[] | undefined
+  ): void {
+    const op = opToken.lexeme;
+    if (inoutParams?.some(Boolean)) {
+      throw new TypeCheckError(`Operator '${op}' cannot have 'inout' parameters.`, opToken);
+    }
+    const validArity =
+      op === "+" || op === "-"
+        ? params.length === 1 || params.length === 2
+        : op === "!" || op === "~"
+          ? params.length === 1
+          : op === "~="
+            ? params.length === 2 || params.length === 3
+            : params.length === 2;
+    if (!validArity) {
+      throw new TypeCheckError(
+        `Operator '${op}' cannot be declared with ${params.length} parameter(s).`,
+        opToken
+      );
+    }
+    const involvesOwner = params.some(
+      (p) => (p.kind === "Struct" || p.kind === "Enum") && p.name === ownerName
+    );
+    if (!involvesOwner) {
+      throw new TypeCheckError(
+        `Operator '${op}' on '${ownerName}' must have at least one parameter of type '${ownerName}'.`,
+        opToken
+      );
     }
   }
 

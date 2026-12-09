@@ -280,4 +280,29 @@ describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
     expect(hCall?.signature).toBe("func swap(inout Int, inout Int): Void");
     expect(hCall?.doc).toBe("Swaps two integers.");
   });
+
+  it("hides internal op$ names from static completions and shows operator hover docs", () => {
+    const code = [
+      `struct Num {`,
+      `  public const v: Int;`,
+      `  public static const zero: Num = Num(0);`,
+      `  func init(v: Int) { this.v = v; }`,
+      `  /// Adds two Nums.`,
+      `  static func +(a: Num, b: Num): Num => Num(a.v + b.v);`,
+      `}`,
+      `let a = Num(1);`,
+      `let b = Num(2);`,
+      `let c = a + b;`,
+    ].join("\n");
+
+    const hOp = getHover(code, 10, 11); // `+` in `a + b`
+    expect(hOp?.kind).toBe("method");
+    expect(hOp?.signature).toBe("static func Num.+(Num, Num): Num");
+    expect(hOp?.doc).toBe("Adds two Nums.");
+
+    const staticComp = getCompletions(code.replace("let c = a + b;", "Num."), 10, 5);
+    const labels = staticComp.items.map((i) => i.label);
+    expect(labels).toContain("zero");
+    expect(labels.some((l) => l.startsWith("op$"))).toBe(false);
+  });
 });

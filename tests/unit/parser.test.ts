@@ -769,10 +769,10 @@ describe("Parser - Declarations & Statements", () => {
     expect(parseProgram("enum Bad { A mutating func f(): Void {} }").diagnostics[0].message).toMatch(/cannot be marked 'mutating'/);
     expect(parseProgram("enum Bad { A func init() {} }").diagnostics[0].message).toMatch(/cannot declare 'init'/);
   });
-});
 
-it("parses 'inout' parameters in functions, traits, lambdas, function types, and call arguments", () => {
-  const { stmts, diagnostics } = parseProgram(`
+
+  it("parses 'inout' parameters in functions, traits, lambdas, function types, and call arguments", () => {
+    const { stmts, diagnostics } = parseProgram(`
       trait Mutator {
         func bump(inout x: Int): Void;
       }
@@ -787,46 +787,89 @@ it("parses 'inout' parameters in functions, traits, lambdas, function types, and
       inc(inout xs[0]);
     `);
 
-  expect(diagnostics).toEqual([]);
-  expect(stmts[0]).toMatchObject({
-    kind: "TraitDecl",
-    methods: [{ identifier: { lexeme: "bump" }, params: [{ name: { lexeme: "x" }, isInout: true }] }],
-  });
-  expect(stmts[1]).toMatchObject({
-    kind: "FuncDecl",
-    params: [
-      { name: { lexeme: "a" }, isInout: true },
-      { name: { lexeme: "b" }, isInout: true },
-    ],
-  });
-  expect(stmts[2]).toMatchObject({
-    kind: "VarDecl",
-    typeAnnotation: { kind: "FuncType", inoutParams: [true, true] },
-  });
-  expect(stmts[3]).toMatchObject({
-    kind: "VarDecl",
-    initializer: { kind: "Lambda", params: [{ name: { lexeme: "n" }, isInout: true }] },
-  });
-  expect(stmts[4]).toMatchObject({
-    kind: "ExprStmt",
-    expr: {
-      kind: "FunctionCall",
-      args: [
-        { kind: "InoutArg", target: { kind: "Identifier", name: "x" } },
-        { kind: "InoutArg", target: { kind: "MemberAccess", name: { lexeme: "y" } } },
+    expect(diagnostics).toEqual([]);
+    expect(stmts[0]).toMatchObject({
+      kind: "TraitDecl",
+      methods: [{ identifier: { lexeme: "bump" }, params: [{ name: { lexeme: "x" }, isInout: true }] }],
+    });
+    expect(stmts[1]).toMatchObject({
+      kind: "FuncDecl",
+      params: [
+        { name: { lexeme: "a" }, isInout: true },
+        { name: { lexeme: "b" }, isInout: true },
       ],
-    },
-  });
-  expect(stmts[5]).toMatchObject({
-    kind: "ExprStmt",
-    expr: {
-      kind: "FunctionCall",
-      args: [{ kind: "InoutArg", target: { kind: "Index" } }],
-    },
+    });
+    expect(stmts[2]).toMatchObject({
+      kind: "VarDecl",
+      typeAnnotation: { kind: "FuncType", inoutParams: [true, true] },
+    });
+    expect(stmts[3]).toMatchObject({
+      kind: "VarDecl",
+      initializer: { kind: "Lambda", params: [{ name: { lexeme: "n" }, isInout: true }] },
+    });
+    expect(stmts[4]).toMatchObject({
+      kind: "ExprStmt",
+      expr: {
+        kind: "FunctionCall",
+        args: [
+          { kind: "InoutArg", target: { kind: "Identifier", name: "x" } },
+          { kind: "InoutArg", target: { kind: "MemberAccess", name: { lexeme: "y" } } },
+        ],
+      },
+    });
+    expect(stmts[5]).toMatchObject({
+      kind: "ExprStmt",
+      expr: {
+        kind: "FunctionCall",
+        args: [{ kind: "InoutArg", target: { kind: "Index" } }],
+      },
+    });
+
+    expect(parseProgram("f(inout 42);").diagnostics[0].message).toMatch(/must be a mutable variable/);
+    expect(parseProgram("let f = (inout _: Int) => {};").diagnostics[0].message).toMatch(/cannot be 'inout'/);
   });
 
-  expect(parseProgram("f(inout 42);").diagnostics[0].message).toMatch(/must be a mutable variable/);
-  expect(parseProgram("let f = (inout _: Int) => {};").diagnostics[0].message).toMatch(/cannot be 'inout'/);
+  it("parses static operator overloads (binary, unary, multi-token <= / <<) and rejects invalid placement", () => {
+    const { stmts, diagnostics } = parseProgram(`
+      struct Vec {
+        /// Adds two vectors
+        public static func +(a: Vec, b: Vec): Vec => a;
+        static func -(v: Vec): Vec => v;
+        static func <=(a: Vec, b: Vec): Boolean => true;
+        static func <<(a: Vec, n: Int): Vec => a;
+        static func ~=(a: Vec, b: Vec, tol: Double): Boolean => true;
+      }
+
+      enum Flag {
+        On, Off,
+        static func !(f: Flag): Flag => f;
+      }
+    `);
+
+    expect(diagnostics).toEqual([]);
+    expect(stmts[0]).toMatchObject({
+      kind: "StructDecl",
+      members: [
+        { kind: "FuncDecl", isStatic: true, isOperator: true, identifier: { lexeme: "+" }, docComment: "Adds two vectors" },
+        { kind: "FuncDecl", isStatic: true, isOperator: true, identifier: { lexeme: "-" } },
+        { kind: "FuncDecl", isStatic: true, isOperator: true, identifier: { lexeme: "<=" } },
+        { kind: "FuncDecl", isStatic: true, isOperator: true, identifier: { lexeme: "<<" } },
+        { kind: "FuncDecl", isStatic: true, isOperator: true, identifier: { lexeme: "~=" } },
+      ],
+    });
+    expect(stmts[1]).toMatchObject({
+      kind: "EnumDecl",
+      members: [{ kind: "FuncDecl", isStatic: true, isOperator: true, identifier: { lexeme: "!" } }],
+    });
+
+    // Rejections: non-static, top-level, parameterless
+    expect(parseProgram("struct A { func +(a: A, b: A): A => a; }").diagnostics[0].message)
+      .toMatch(/must be declared as 'static func'/);
+    expect(parseProgram("func +(a: Int, b: Int): Int => a + b;").diagnostics[0].message)
+      .toMatch(/must be declared as 'static func'/);
+    expect(parseProgram("struct A { static func +: A => A(); }").diagnostics[0].message)
+      .toMatch(/must declare parameter parentheses/);
+  });
 });
 
 describe("Parser - Syntax Error Detection", () => {

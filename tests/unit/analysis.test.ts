@@ -6,15 +6,7 @@ import { VM } from "../../src/vm/vm.js";
 function runQED(code: string) {
   const analysis = analyze(code);
   expect(analysis.diagnostics).toEqual([]);
-  const proto = new Compiler().compileProgram(
-    analysis.ast,
-    false,
-    analysis.exprTypes,
-    analysis.modules,
-    analysis.resolvedNames,
-    analysis.coercions,
-    analysis.structTraits,
-  );
+  const proto = new Compiler().compileProgram(analysis.ast, false, analysis);
   const vm = new VM({ maxSteps: 500_000 });
   vm.run(proto);
   return vm;

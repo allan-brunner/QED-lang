@@ -9,15 +9,7 @@ import { Parser } from "../../src/core/parser.js";
 function runQED(code: string) {
   const analysis = analyze(code);
   expect(analysis.diagnostics).toEqual([]);
-  const proto = new Compiler().compileProgram(
-    analysis.ast,
-    false,
-    analysis.exprTypes,
-    new Map(),
-    analysis.resolvedNames,
-    analysis.coercions,
-    analysis.structTraits
-  );
+  const proto = new Compiler().compileProgram(analysis.ast, false, analysis);
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
   vm.run(proto);
@@ -31,15 +23,7 @@ function runQEDWithModules(code: string, modules: Record<string, string>) {
   };
   const analysis = analyze(code, { moduleLoader: loader });
   expect(analysis.diagnostics).toEqual([]);
-  const proto = new Compiler().compileProgram(
-    analysis.ast,
-    false,
-    analysis.exprTypes,
-    analysis.modules,
-    analysis.resolvedNames,
-    analysis.coercions,
-    analysis.structTraits,
-  );
+  const proto = new Compiler().compileProgram(analysis.ast, false, analysis);
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
   vm.run(proto);
@@ -479,6 +463,152 @@ describe("VM & Compiler - inout Parameters", () => {
 
     expect(vm.getGlobal("caught")).toEqual({ kind: "Boolean", value: true });
     expect(vm.getGlobal("val")).toEqual({ kind: "Int", value: 42 });
+  });
+});
+
+describe("VM & Compiler - Operator Overloading", () => {
+  it("executes Rational arithmetic, implicit mul, unary -, auto !=, ~= within, throwing /, and compound assign", () => {
+    const { vm } = runQED(`
+      import "math";
+
+      struct Rational {
+        public private(set) let num: Int;
+        public private(set) let den: Int;
+
+        private mutating func normalize(): Void {
+          if this.den < 0 { this.num = -this.num; this.den = -this.den; }
+          let g = gcd(this.num, this.den);
+          if g > 1 { this.num = this.num div g; this.den = this.den div g; }
+        }
+
+        func init(n: Int, d: Int) {
+          this.num = n;
+          this.den = d == 0 ? 1 : d;
+          this.normalize();
+        }
+
+        func toDouble: Double => this.num / this.den;
+
+        static func +(a: Rational, b: Rational): Rational =>
+          Rational(a.num * b.den + b.num * a.den, a.den * b.den);
+        static func -(a: Rational, b: Rational): Rational =>
+          Rational(a.num * b.den - b.num * a.den, a.den * b.den);
+        static func -(r: Rational): Rational => Rational(-r.num, r.den);
+        static func *(a: Rational, b: Rational): Rational => Rational(a.num * b.num, a.den * b.den);
+        static func *(k: Int, r: Rational): Rational => Rational(k * r.num, r.den);
+        static func *(r: Rational, k: Int): Rational => Rational(r.num * k, r.den);
+        static func /(a: Rational, b: Rational): Rational throws MathError {
+          if b.num == 0 { throw MathError("Rational division by zero"); }
+          return Rational(a.num * b.den, a.den * b.num);
+        }
+        static func ==(a: Rational, b: Rational): Boolean => a.num * b.den == b.num * a.den;
+        static func <(a: Rational, b: Rational): Boolean => a.num * b.den < b.num * a.den;
+        static func ~=(a: Rational, b: Rational): Boolean => a.toDouble ~= b.toDouble;
+        static func ~=(a: Rational, b: Rational, tol: Double): Boolean =>
+          a.toDouble ~= b.toDouble within tol;
+      }
+
+      struct Holder {
+        public let r: Rational;
+        func init(r: Rational) { this.r = r; }
+      }
+
+      const half = Rational(1, 2);
+      const third = Rational(1, 3);
+      let expr = -half + 2third;                  // -1/2 + 2/3 = 1/6
+      let eqCheck = expr == Rational(1, 6);
+      let neqCheck = half != third;               // auto-negated custom ==
+      let ltCheck = third < half;
+      let tolYes = Rational(1, 3) ~= Rational(333, 1000) within 1e-3;
+      let tolNo = Rational(1, 3) ~= Rational(333, 1000) within 1e-5;
+
+      // Compound assign on local, struct field, and indexed list element
+      let acc = half;
+      acc += third;                               // 5/6
+      let h = Holder(half);
+      h.r *= 3;                                   // 3/2
+      let list = [half, third];
+      list[0] += third;                           // 5/6
+
+      // Throwing operator caught with try / catch
+      let divCaught = try {
+        half / Rational(0, 1);
+        false
+      } catch {
+        _: MathError => true
+      };
+
+      let accNum = acc.num;
+      let accDen = acc.den;
+      let hrNum = h.r.num;
+      let list0Num = list[0].num;
+    `);
+
+    expect(vm.getGlobal("eqCheck")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("neqCheck")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("ltCheck")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("tolYes")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("tolNo")).toEqual({ kind: "Boolean", value: false });
+    expect(vm.getGlobal("accNum")).toEqual({ kind: "Int", value: 5 });
+    expect(vm.getGlobal("accDen")).toEqual({ kind: "Int", value: 6 });
+    expect(vm.getGlobal("hrNum")).toEqual({ kind: "Int", value: 3 });
+    expect(vm.getGlobal("list0Num")).toEqual({ kind: "Int", value: 5 });
+    expect(vm.getGlobal("divCaught")).toEqual({ kind: "Boolean", value: true });
+  });
+
+  it("supports Dual numbers for exact forward-mode automatic differentiation and symbolic enum operators", () => {
+    const { vm } = runQED(`
+      struct Dual {
+        public const val: Double;
+        public const der: Double;
+
+        func init(val: Double, der: Double) { this.val = val; this.der = der; }
+
+        static func +(a: Dual, b: Dual): Dual => Dual(a.val + b.val, a.der + b.der);
+        static func +(a: Dual, c: Double): Dual => Dual(a.val + c, a.der);
+        static func -(a: Dual, b: Dual): Dual => Dual(a.val - b.val, a.der - b.der);
+        static func *(c: Double, d: Dual): Dual => Dual(c * d.val, c * d.der);
+        static func *(a: Dual, b: Dual): Dual => Dual(a.val * b.val, a.der * b.val + a.val * b.der);
+        static func **(d: Dual, n: Int): Dual =>
+          Dual(d.val ** n, n * (d.val ** (n - 1)) * d.der);
+      }
+
+      // f(x) = x^3 + 2x^2 - 5x + 1 at x = 3 -> f(3) = 31, f'(3) = 34
+      const x = Dual(3.0, 1.0);
+      const res = x ** 3 + 2.0 * x ** 2 - 5.0 * x + 1.0;
+      let fVal = res.val;
+      let fDer = res.der;
+
+      // Symbolic enum Expr built naturally with overloaded +, *, unary -
+      enum Expr {
+        Lit { value: Double },
+        Var { name: String },
+        Neg { inner: Expr },
+        Bin { op: String, left: Expr, right: Expr },
+
+        static func +(a: Expr, b: Expr): Expr => Expr.Bin { op: "+", left: a, right: b };
+        static func +(a: Expr, k: Double): Expr => Expr.Bin { op: "+", left: a, right: Expr.Lit { value: k } };
+        static func *(k: Double, a: Expr): Expr => Expr.Bin { op: "*", left: Expr.Lit { value: k }, right: a };
+        static func -(a: Expr): Expr => Expr.Neg { inner: a };
+      }
+
+      func eval(e: Expr, xv: Double): Double => match e {
+        Expr.Lit { value } => value,
+        Expr.Var {} => xv,
+        Expr.Neg { inner } => -eval(inner, xv),
+        Expr.Bin { op: "+", left, right } => eval(left, xv) + eval(right, xv),
+        Expr.Bin { op: "*", left, right } => eval(left, xv) * eval(right, xv),
+        Expr.Bin {} => 0.0,
+      };
+
+      const symX = Expr.Var { name: "x" };
+      const symExpr = -(2.0 * symX + 1); // Int 1 widens to Double
+      let symVal = eval(symExpr, 4.0);   // -(2*4 + 1) = -9
+    `);
+
+    expect(vm.getGlobal("fVal")).toEqual({ kind: "Double", value: 31 });
+    expect(vm.getGlobal("fDer")).toEqual({ kind: "Double", value: 34 });
+    expect(vm.getGlobal("symVal")).toEqual({ kind: "Double", value: -9 });
   });
 });
 

@@ -89,6 +89,60 @@ export class Parser {
     return false;
   }
 
+  private matchOperatorName(): Token | undefined {
+    const first = this.peek();
+    const second = this.peekNext();
+
+    if (first.type === TokenType.LESS) {
+      if (second.type === TokenType.EQUAL && this.isAdjacent(first, second)) {
+        this.advance(); this.advance();
+        return { ...first, type: TokenType.LESS_EQUAL, lexeme: "<=" };
+      }
+      if (second.type === TokenType.LESS && this.isAdjacent(first, second)) {
+        this.advance(); this.advance();
+        return { ...first, type: TokenType.LESS_LESS, lexeme: "<<" };
+      }
+      return this.advance();
+    }
+
+    if (first.type === TokenType.GREATER) {
+      if (second.type === TokenType.EQUAL && this.isAdjacent(first, second)) {
+        this.advance(); this.advance();
+        return { ...first, type: TokenType.GREATER_EQUAL, lexeme: ">=" };
+      }
+      if (second.type === TokenType.GREATER && this.isAdjacent(first, second)) {
+        this.advance(); this.advance();
+        return { ...first, type: TokenType.GREATER_GREATER, lexeme: ">>" };
+      }
+      return this.advance();
+    }
+
+    switch (first.type) {
+      case TokenType.PLUS:
+      case TokenType.MINUS:
+      case TokenType.STAR:
+      case TokenType.SLASH:
+      case TokenType.DIV:
+      case TokenType.PERCENT:
+      case TokenType.STAR_STAR:
+      case TokenType.CROSS:
+      case TokenType.UNION:
+      case TokenType.INTER:
+      case TokenType.BACKSLASH:
+      case TokenType.AMP:
+      case TokenType.PIPE:
+      case TokenType.CARET:
+      case TokenType.TILDE:
+      case TokenType.BANG:
+      case TokenType.EQUAL_EQUAL:
+      case TokenType.BANG_EQUAL:
+      case TokenType.TILDE_EQUAL:
+        return this.advance();
+      default:
+        return undefined;
+    }
+  }
+
   private consume(type: TokenType, message: string): Token {
     if (this.check(type)) return this.advance();
     const tok = this.peek();
@@ -424,9 +478,20 @@ export class Parser {
     leadingDoc?: string;
   }): Stmt {
     const docComment = opts?.leadingDoc ?? this.previous().docComment;
-    const identifier = this.consume(TokenType.IDENT, "Expected identifier after 'func'.");
+    const opToken = !this.check(TokenType.IDENT) ? this.matchOperatorName() : undefined;
+    const isOperator = opToken !== undefined;
+    if (isOperator && !opts?.isStatic) {
+      throw new ParseError(
+        "Operator overloads must be declared as 'static func' inside a struct or enum.",
+        opToken
+      );
+    }
+    const identifier = opToken ?? this.consume(TokenType.IDENT, "Expected identifier after 'func'.");
     let params: FuncParam[] = [];
     const hasParens = this.match(TokenType.LEFT_PAREN);
+    if (isOperator && !hasParens) {
+      throw new ParseError(`Operator '${identifier.lexeme}' must declare parameter parentheses '()'.`, identifier);
+    }
     if (hasParens) {
       if (!this.match(TokenType.RIGHT_PAREN)) {
         params = this.withLambdaAllowed(true, () => this.parseExprWhile((): FuncParam => {
@@ -460,6 +525,7 @@ export class Parser {
     }
     return {
       kind: "FuncDecl",
+      ...(isOperator ? { isOperator: true } : {}),
       identifier,
       hasParens,
       params,

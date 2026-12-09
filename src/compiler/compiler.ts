@@ -4,6 +4,7 @@ import { Chunk, NO_LOC, NumericTag, OpCode, SourceLoc } from "../vm/bytecode.js"
 import { FunctionProto, UpvalueDesc, V } from "../vm/value.js";
 import { Type, NumericPrimitiveName } from "../core/types.js";
 import { BUILTIN_MODULES } from "../core/builtins.js";
+import { ResolvedOperator } from "../core/typechecker.js";
 
 function locOf(token?: Token): SourceLoc {
   return token ? { line: token.line, column: token.column } : NO_LOC;
@@ -76,6 +77,15 @@ interface FinallyCompileCtx {
   readonly handlerDepthBefore: number;
 }
 
+export interface CompileContext {
+  readonly exprTypes?: ReadonlyMap<Expr, Type>;
+  readonly modules?: ReadonlyMap<string, readonly Stmt[]>;
+  readonly resolvedNames?: ReadonlyMap<Stmt | Expr, string>;
+  readonly coercions?: ReadonlyMap<Expr, NumericPrimitiveName>;
+  readonly structTraits?: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly resolvedOperators?: ReadonlyMap<Expr, ResolvedOperator>;
+}
+
 export class Compiler {
   private readonly chunk = new Chunk();
   private readonly locals: Local[] = [];
@@ -89,6 +99,7 @@ export class Compiler {
 
   private exprTypes?: ReadonlyMap<Expr, Type>;
   private resolvedNames?: ReadonlyMap<Stmt | Expr, string>;
+  private resolvedOperators?: ReadonlyMap<Expr, ResolvedOperator>;
   private scopeDepth: number;
   private nextLocalSlot = 0;
   private operandDepth = 0;
@@ -192,20 +203,24 @@ export class Compiler {
     this.chunk.emitOp(OpCode.POP, loc);
   }
 
+  private emitOperatorCallee(opCall: ResolvedOperator, loc: SourceLoc): void {
+    const ownerIdx = this.chunk.addConstant(V.str(opCall.ownerName));
+    const methodIdx = this.chunk.addConstant(V.str(opCall.mangledName));
+    this.chunk.emitOpU16(OpCode.GET_GLOBAL, ownerIdx, loc);
+    this.chunk.emitOpU16(OpCode.GET_PROP, methodIdx, loc);
+  }
+
   public compileProgram(
     stmts: readonly Stmt[],
     returnLastExpr = false,
-    exprTypes?: ReadonlyMap<Expr, Type>,
-    modules?: ReadonlyMap<string, readonly Stmt[]>,
-    resolvedNames?: ReadonlyMap<Stmt | Expr, string>,
-    coercions?: ReadonlyMap<Expr, NumericPrimitiveName>,
-    structTraits?: ReadonlyMap<string, ReadonlySet<string>>
+    ctx: CompileContext = {}
   ): FunctionProto {
-    this.exprTypes = exprTypes;
-    this.resolvedNames = resolvedNames;
-    this.coercions = coercions;
+    this.exprTypes = ctx.exprTypes;
+    this.resolvedNames = ctx.resolvedNames;
+    this.coercions = ctx.coercions;
+    this.resolvedOperators = ctx.resolvedOperators;
 
-    const importedGroups = modules ? [...modules.values()] : [];
+    const importedGroups = ctx.modules ? [...ctx.modules.values()] : [];
     const allGroups: readonly (readonly Stmt[])[] = [...importedGroups, stmts];
 
     const emittedBuiltins = new Set<string>();
@@ -278,7 +293,7 @@ export class Compiler {
         this.chunk.emitOpU16(OpCode.GET_GLOBAL, stNameIdx, stLoc);
 
         const traitsToAttach =
-          structTraits?.get(stName) ?? new Set(stmt.traits.map((t) => t.lexeme));
+          ctx.structTraits?.get(stName) ?? new Set(stmt.traits.map((t) => t.lexeme));
         for (const traitName of traitsToAttach) {
           const tIdx = this.chunk.addConstant(V.str(traitName));
           this.chunk.emitOpU16(OpCode.ATTACH_TRAIT, tIdx, stLoc);
@@ -322,7 +337,7 @@ export class Compiler {
         this.chunk.emitOpU16(OpCode.GET_GLOBAL, enNameIdx, enLoc);
 
         const traitsToAttach =
-          structTraits?.get(enName) ?? new Set(stmt.traits.map((t) => t.lexeme));
+          ctx.structTraits?.get(enName) ?? new Set(stmt.traits.map((t) => t.lexeme));
         for (const traitName of traitsToAttach) {
           const tIdx = this.chunk.addConstant(V.str(traitName));
           this.chunk.emitOpU16(OpCode.ATTACH_TRAIT, tIdx, enLoc);
@@ -1091,19 +1106,29 @@ export class Compiler {
       case "CompoundAssign": {
         const loc = locOf(expr.token);
         const baseDepth = this.operandDepth;
+        const opCall = this.root.resolvedOperators?.get(expr);
 
         if (expr.target.kind === "Identifier") {
           const local = this.resolveLocal(expr.target.name);
           const upvalue = local ? undefined : this.resolveUpvalue(expr.target.name);
           const nameIdx = !local && !upvalue ? this.chunk.addConstant(V.str(expr.target.name)) : 0;
 
-          if (local) this.chunk.emitOpU16(OpCode.GET_LOCAL, local.slot, loc);
-          else if (upvalue) this.chunk.emitOpU16(OpCode.GET_UPVALUE, upvalue.index, loc);
-          else this.chunk.emitOpU16(OpCode.GET_GLOBAL, nameIdx, loc);
-
-          this.operandDepth = baseDepth + 1;
-          this.compileExpr(expr.value);
-          this.emitBinaryOp(expr.operator);
+          if (opCall) {
+            this.emitOperatorCallee(opCall, loc);
+            if (local) this.chunk.emitOpU16(OpCode.GET_LOCAL, local.slot, loc);
+            else if (upvalue) this.chunk.emitOpU16(OpCode.GET_UPVALUE, upvalue.index, loc);
+            else this.chunk.emitOpU16(OpCode.GET_GLOBAL, nameIdx, loc);
+            this.operandDepth = baseDepth + 2;
+            this.compileExpr(expr.value);
+            this.chunk.emitOpU8(OpCode.CALL, 2, loc);
+          } else {
+            if (local) this.chunk.emitOpU16(OpCode.GET_LOCAL, local.slot, loc);
+            else if (upvalue) this.chunk.emitOpU16(OpCode.GET_UPVALUE, upvalue.index, loc);
+            else this.chunk.emitOpU16(OpCode.GET_GLOBAL, nameIdx, loc);
+            this.operandDepth = baseDepth + 1;
+            this.compileExpr(expr.value);
+            this.emitBinaryOp(expr.operator);
+          }
 
           if (local) {
             this.emitNumericCast(local.numericTag, loc);
@@ -1124,9 +1149,22 @@ export class Compiler {
           this.compileExpr(expr.target.object);
           this.chunk.emitOp(OpCode.DUP, loc);
           this.chunk.emitOpU16(OpCode.GET_PROP, nameIdx, loc);
-          this.operandDepth = baseDepth + 2;
-          this.compileExpr(expr.value);
-          this.emitBinaryOp(expr.operator);
+
+          if (opCall) {
+            const oldSlot = this.allocTempSlot();
+            this.chunk.emitOpU16(OpCode.SET_LOCAL, oldSlot, loc);
+            this.chunk.emitOp(OpCode.POP, loc);
+            this.emitOperatorCallee(opCall, loc);
+            this.chunk.emitOpU16(OpCode.GET_LOCAL, oldSlot, loc);
+            this.operandDepth = baseDepth + 3;
+            this.compileExpr(expr.value);
+            this.chunk.emitOpU8(OpCode.CALL, 2, loc);
+          } else {
+            this.operandDepth = baseDepth + 2;
+            this.compileExpr(expr.value);
+            this.emitBinaryOp(expr.operator);
+          }
+
           const fieldTag = numericTagFromType(this.root.exprTypes?.get(expr.target));
           this.emitNumericCast(fieldTag, loc);
           this.chunk.emitOpU16(OpCode.SET_PROP, nameIdx, loc);
@@ -1140,9 +1178,22 @@ export class Compiler {
         }
         this.chunk.emitOpU8(OpCode.DUP_N, idxCount + 1, loc);
         this.chunk.emitOpU8(OpCode.INDEX_GET, idxCount, loc);
-        this.operandDepth = baseDepth + idxCount + 2;
-        this.compileExpr(expr.value);
-        this.emitBinaryOp(expr.operator);
+
+        if (opCall) {
+          const oldSlot = this.allocTempSlot();
+          this.chunk.emitOpU16(OpCode.SET_LOCAL, oldSlot, loc);
+          this.chunk.emitOp(OpCode.POP, loc);
+          this.emitOperatorCallee(opCall, loc);
+          this.chunk.emitOpU16(OpCode.GET_LOCAL, oldSlot, loc);
+          this.operandDepth = baseDepth + idxCount + 3;
+          this.compileExpr(expr.value);
+          this.chunk.emitOpU8(OpCode.CALL, 2, loc);
+        } else {
+          this.operandDepth = baseDepth + idxCount + 2;
+          this.compileExpr(expr.value);
+          this.emitBinaryOp(expr.operator);
+        }
+
         this.chunk.emitOpU8(OpCode.INDEX_SET, idxCount, loc);
         return;
       }
@@ -1280,8 +1331,16 @@ export class Compiler {
       }
 
       case "Unary": {
-        this.compileExpr(expr.operand);
         const loc = locOf(expr.operator);
+        const opCall = this.root.resolvedOperators?.get(expr);
+        if (opCall) {
+          this.emitOperatorCallee(opCall, loc);
+          this.operandDepth++;
+          this.compileExpr(expr.operand);
+          this.chunk.emitOpU8(OpCode.CALL, 1, loc);
+          return;
+        }
+        this.compileExpr(expr.operand);
         switch (expr.operator.type) {
           case TokenType.MINUS: this.chunk.emitOp(OpCode.NEG, loc); return;
           case TokenType.PLUS: this.chunk.emitOp(OpCode.POS, loc); return;
@@ -1305,6 +1364,17 @@ export class Compiler {
       case "Binary": {
         const loc = locOf(expr.operator);
         const baseDepth = this.operandDepth;
+
+        const opCall = this.root.resolvedOperators?.get(expr);
+        if (opCall) {
+          this.emitOperatorCallee(opCall, loc);
+          this.operandDepth = baseDepth + 1;
+          this.compileExpr(expr.left);
+          this.compileExpr(expr.right);
+          this.chunk.emitOpU8(OpCode.CALL, 2, loc);
+          if (opCall.negate) this.chunk.emitOp(OpCode.NOT, loc);
+          return;
+        }
 
         if (expr.operator.type === TokenType.AMP_AMP) {
           this.compileExpr(expr.left);
@@ -1335,6 +1405,17 @@ export class Compiler {
       }
 
       case "ApproxEqual": {
+        const loc = locOf(expr.operator);
+        const opCall = this.root.resolvedOperators?.get(expr);
+        if (opCall) {
+          this.emitOperatorCallee(opCall, loc);
+          this.operandDepth++;
+          this.compileExpr(expr.left);
+          this.compileExpr(expr.right);
+          this.compileExpr(expr.tolerance);
+          this.chunk.emitOpU8(OpCode.CALL, 3, loc);
+          return;
+        }
         this.compileExpr(expr.left);
         this.compileExpr(expr.right);
         this.compileExpr(expr.tolerance);
@@ -1721,7 +1802,7 @@ export class Compiler {
           this.chunk.emitOpU16(OpCode.GET_UPVALUE, upvalue.index, loc);
           return;
         }
-        throw new Error("Compiler error: 'this' used outside a class method.");
+        throw new Error("Compiler error: 'this' used outside a struct method.");
       }
 
       case "FunctionCall": {

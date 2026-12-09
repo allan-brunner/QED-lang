@@ -706,6 +706,99 @@ describe("TypeChecker - inout Parameters", () => {
   });
 });
 
+describe("TypeChecker - Operator Overloading", () => {
+  it("checks binary, unary, symmetric scalar, compound, throwing, ~= within, and enum operators", () => {
+    expect(
+      check(`
+        struct Rat {
+          public const n: Int;
+          public const d: Int;
+          func init(n: Int, d: Int) { this.n = n; this.d = d; }
+
+          static func +(a: Rat, b: Rat): Rat => Rat(a.n * b.d + b.n * a.d, a.d * b.d);
+          static func *(k: Int, r: Rat): Rat => Rat(k * r.n, r.d);
+          static func *(r: Rat, k: Int): Rat => Rat(r.n * k, r.d);
+          static func -(r: Rat): Rat => Rat(-r.n, r.d);
+          static func /(a: Rat, b: Rat): Rat throws MathError {
+            if b.n == 0 { throw MathError("zero"); }
+            return Rat(a.n * b.d, a.d * b.n);
+          }
+          static func ==(a: Rat, b: Rat): Boolean => a.n * b.d == b.n * a.d;
+          static func ~=(a: Rat, b: Rat): Boolean => (a.n / a.d) ~= (b.n / b.d);
+          static func ~=(a: Rat, b: Rat, tol: Double): Boolean => (a.n / a.d) ~= (b.n / b.d) within tol;
+        }
+
+        enum Expr {
+          Lit { v: Double },
+          Add { l: Expr, r: Expr },
+          static func +(a: Expr, b: Expr): Expr => Expr.Add { l: a, r: b };
+          static func +(a: Expr, k: Double): Expr => Expr.Add { l: a, r: Expr.Lit { v: k } };
+        }
+
+        let r = Rat(1, 2);
+        let s: Rat = -r + 2r + r * 3;
+        r += s;
+        let eq: Boolean = r == s;
+        let neq: Boolean = r != s;
+        let ap1: Boolean = r ~= s;
+        let ap2: Boolean = r ~= s within 1e-3;
+        let e: Expr = Expr.Lit { v: 1.0 } + 2; // Int widens to Double
+
+        func safeDiv(a: Rat, b: Rat): Rat throws MathError => a / b;
+      `).diagnostics
+    ).toEqual([]);
+  });
+
+  it("enforces orphan rule, arity, inout ban, Boolean equality return, visibility, throws, and ambiguity", () => {
+    // Orphan rule: must involve declaring struct/enum
+    expect(check(`
+      struct A { static func +(x: Int, y: Int): Int => x + y; }
+    `).diagnostics[0].message).toMatch(/must have at least one parameter of type 'A'/);
+
+    // Invalid arity
+    expect(check(`
+      struct A { static func *(a: A): A => a; }
+    `).diagnostics[0].message).toMatch(/cannot be declared with 1 parameter/);
+
+    expect(check(`
+      struct A { static func !(a: A, b: A): Boolean => true; }
+    `).diagnostics[0].message).toMatch(/cannot be declared with 2 parameter/);
+
+    // No inout in operators
+    expect(check(`
+      struct A { static func +(inout a: A, b: A): A => a; }
+    `).diagnostics[0].message).toMatch(/cannot have 'inout' parameters/);
+
+    // == / != / ~= must return Boolean
+    expect(check(`
+      struct A { static func ==(a: A, b: A): Int => 1; }
+    `).diagnostics[0].message).toMatch(/Operator '==' must return 'Boolean'/);
+
+    expect(check(`
+      struct A { static func ~=(a: A, b: A): Double => 0.0; }
+    `).diagnostics[0].message).toMatch(/Operator '~=' must return 'Boolean'/);
+
+    // Private operator blocked externally
+    expect(check(`
+      struct A { private static func +(a: A, b: A): A => a; }
+      let x = A() + A();
+    `).diagnostics[0].message).toMatch(/Cannot access private method '\+'/);
+
+    // Unhandled throws in operator inside non-throwing function
+    expect(check(`
+      struct A { static func /(a: A, b: A): A throws MathError { throw MathError("x"); } }
+      func bad(a: A, b: A): A => a / b;
+    `).diagnostics[0].message).toMatch(/Unhandled error 'MathError'/);
+
+    // Ambiguous cross-type operator
+    expect(check(`
+      struct A { static func +(a: A, b: B): Int => 1; }
+      struct B { static func +(a: A, b: B): Int => 2; }
+      let r = A() + B();
+    `).diagnostics[0].message).toMatch(/Ambiguous overload for operator '\+'/);
+  });
+});
+
 describe("TypeChecker - Linear & Nonlinear Solvers (solve, solveSystem, leastSquares)", () => {
   it("checks solve, solveSystem, and leastSquares overloads, contextual lambdas, and throws MathError", () => {
     expect(

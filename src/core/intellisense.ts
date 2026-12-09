@@ -283,6 +283,7 @@ function buildStaticMemberItems(
   }
 
   for (const [name, overloads] of st.staticMethods) {
+    if (name.startsWith("op$")) continue;
     for (const m of overloads) {
       if (!checker.isMemberAccessible(m.visibility, st.name, currentStruct)) continue;
       const vis = m.visibility === "public" ? "" : `${m.visibility} `;
@@ -337,6 +338,7 @@ function buildEnumMemberItems(
   }
 
   for (const [name, overloads] of en.staticMethods) {
+    if (name.startsWith("op$")) continue;
     for (const m of overloads) {
       if (!checker.isMemberAccessible(m.visibility, en.name, currentOwner)) continue;
       const vis = m.visibility === "public" ? "" : `${m.visibility} `;
