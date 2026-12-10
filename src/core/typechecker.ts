@@ -9,252 +9,41 @@ import {
 } from "./types.js";
 import { BUILTIN_MODULES, BUILTIN_MODULE_DOCS, BUILTIN_TYPE_DOCS, COLLECTION_CONSTRUCTOR_DOCS, lookupBuiltinMemberInfo } from "./builtins.js";
 import { Diagnostic, QEDError, TypeCheckError } from "./diagnostics.js";
+import {
+  BUILTIN_ERRORS,
+  CompletionProbe,
+  EnumInfo,
+  FieldInfo,
+  FuncContext,
+  HoverEntry,
+  InitTracker,
+  LoopContext,
+  MethodInfo,
+  ModuleExports,
+  ModuleLoader,
+  ResolvedOperator,
+  SYNTH_TOKEN,
+  StructInfo,
+  SymbolKind,
+  TraitInfo,
+  TypeCheckerOptions,
+} from "./typechecker/model.js";
+import {
+  EnclosingHoisted,
+  createInitTracker,
+  findInitTracker,
+  recordHoistedRef,
+  recordVarRead,
+  validateInitOrder,
+} from "./typechecker/init_order.js";
+import { checkBinary, validateOperatorDecl } from "./typechecker/binary.js";
+import {
+  PatternCheckerContext,
+  checkPattern,
+  findMissingMatchCases,
+} from "./typechecker/patterns.js";
 
-export type ModuleLoader = (importPath: string) => {
-  readonly stmts: readonly Stmt[];
-  readonly diagnostics: readonly Diagnostic[]
-} | undefined;
-
-export interface ResolvedOperator {
-  readonly ownerName: string;
-  readonly mangledName: string;
-  readonly negate?: boolean;
-}
-
-interface ModuleExports {
-  readonly symbols: Map<string, SymbolEntry>;
-  readonly structs: Map<string, StructInfo>;
-  readonly traits: Map<string, TraitInfo>;
-  readonly enums: Map<string, EnumInfo>;
-  readonly modules: Map<string, readonly Stmt[]>;
-  readonly exprTypes: Map<Expr, Type>;
-  readonly resolvedNames: Map<Stmt | Expr, string>;
-  readonly resolvedOperators: Map<Expr, ResolvedOperator>;
-  readonly coercions: Map<Expr, NumericPrimitiveName>;
-}
-
-export interface TypeCheckerOptions {
-  readonly moduleLoader?: ModuleLoader;
-  readonly moduleCache?: Map<string, ModuleExports>;
-  readonly loadingModules?: Set<string>;
-  readonly collectIntelliSense?: boolean;
-  readonly completionProbe?: string;
-}
-
-export type SymbolKind =
-  | "variable" | "const" | "parameter" | "function"
-  | "method" | "field" | "property"
-  | "struct" | "trait" | "enum" | "type" | "module" | "keyword";
-
-export interface HoverEntry {
-  readonly line: number;
-  readonly column: number;
-  readonly length: number;
-  readonly kind: SymbolKind;
-  readonly signature: string;
-  readonly doc?: string;
-}
-
-export type CompletionProbe =
-  | { readonly kind: "member"; readonly objType: Type; readonly currentStruct?: string }
-  | { readonly kind: "static"; readonly structName: string; readonly currentStruct?: string }
-  | { readonly kind: "type"; readonly allowVoid: boolean }
-  | { readonly kind: "enumMember"; readonly enumName: string; readonly currentOwner?: string }
-  | {
-    readonly kind: "identifier";
-    readonly symbols: ReadonlyMap<string, SymbolEntry>;
-    readonly inStruct: boolean;
-    readonly inMethod: boolean;
-  };
-
-interface LoopContext {
-  readonly expectedValue?: Type;
-  readonly breaks: Array<{ readonly expr: Expr; readonly type: Type }>;
-  readonly finallyDepth: number;
-  hasBareBreak: boolean;
-}
-
-interface FuncContext {
-  readonly declaredReturn?: Type;
-  readonly declaredThrows?: Type;
-  readonly inferredReturns: Array<{ readonly expr?: Expr; readonly type: Type }>;
-  readonly unhandledThrows: Array<{ readonly type: Type; readonly token: Token }>;
-}
-
-export interface FieldInfo {
-  readonly type: Type;
-  readonly isConst: boolean;
-  readonly isStatic: boolean;
-  readonly hasDefault: boolean;
-  readonly getVisibility: Visibility;
-  readonly setVisibility: Visibility;
-  readonly declaringStruct: string;
-  readonly token: Token;
-  readonly declOrder: number;
-  readonly doc?: string;
-}
-
-export interface MethodInfo extends FuncOverload {
-  readonly visibility: Visibility;
-  readonly isStatic: boolean;
-  readonly isMutating: boolean;
-  readonly declaringStruct: string;
-  readonly token: Token;
-}
-
-export interface StructInfo {
-  readonly name: string;
-  readonly traits: Set<string>;
-  readonly directTraits: string[];
-  readonly doc?: string;
-  readonly fields: Map<string, FieldInfo>;
-  readonly staticFields: Map<string, FieldInfo>;
-  readonly methods: Map<string, MethodInfo[]>;
-  readonly staticMethods: Map<string, MethodInfo[]>;
-}
-
-export interface TraitInfo {
-  readonly name: string;
-  readonly parents: string[];
-  readonly allParents: Set<string>;
-  readonly doc?: string;
-  readonly methods: Map<string, MethodInfo[]>;
-}
-
-export interface EnumVariantInfo {
-  readonly name: string;
-  readonly hasFields: boolean;
-  readonly fields: Map<string, { readonly type: Type; readonly token: Token }>;
-  readonly token: Token;
-  readonly doc?: string;
-}
-
-export interface EnumInfo {
-  readonly name: string;
-  readonly traits: Set<string>;
-  readonly directTraits: string[];
-  readonly doc?: string;
-  readonly variants: Map<string, EnumVariantInfo>;
-  readonly staticFields: Map<string, FieldInfo>;
-  readonly methods: Map<string, MethodInfo[]>;
-  readonly staticMethods: Map<string, MethodInfo[]>;
-}
-
-interface InitTracker {
-  readonly scope: Scope;
-  currentIndex: number;
-  readonly varIndex: Map<string, number>;
-  readonly varNameByIndex: Map<number, string>;
-  readonly captures: Map<string, Set<number>>;
-  readonly deps: Map<string, Set<string>>;
-  readonly refSites: Array<{ readonly name: string; readonly display: string; readonly index: number; readonly token: Token }>;
-}
-
-const SYNTH_TOKEN: Token = {
-  type: TokenType.IDENT,
-  lexeme: "Error",
-  line: 1,
-  column: 1,
-};
-
-function makeBuiltinErrors(): {
-  traits: ReadonlyMap<string, TraitInfo>;
-  structs: ReadonlyMap<string, StructInfo>;
-} {
-  const errorTrait: TraitInfo = {
-    name: "Error",
-    parents: [],
-    allParents: new Set(),
-    doc: "Base trait for all throwable error values in QED.",
-    methods: new Map([
-      [
-        "message",
-        [
-          {
-            params: [],
-            returnType: Types.String,
-            hasParens: false,
-            mangledName: "message",
-            visibility: "public",
-            isStatic: false,
-            isMutating: false,
-            declaringStruct: "Error",
-            token: SYNTH_TOKEN,
-            doc: "Human-readable description of the error.",
-          },
-        ],
-      ],
-    ]),
-  };
-
-  const makeErrStruct = (name: string, doc: string): StructInfo => ({
-    name,
-    traits: new Set(["Error"]),
-    directTraits: ["Error"],
-    doc,
-    fields: new Map([
-      [
-        "message",
-        {
-          type: Types.String,
-          isConst: true,
-          isStatic: false,
-          hasDefault: true,
-          getVisibility: "public",
-          setVisibility: "public",
-          declaringStruct: name,
-          token: SYNTH_TOKEN,
-          declOrder: 0,
-          doc: "Human-readable description of the error.",
-        },
-      ],
-    ]),
-    staticFields: new Map(),
-    methods: new Map([
-      [
-        "init",
-        [
-          {
-            params: [Types.String],
-            returnType: Types.Void,
-            hasParens: true,
-            mangledName: mangleFuncName("init", [Types.String]),
-            visibility: "public",
-            isStatic: false,
-            isMutating: false,
-            declaringStruct: name,
-            token: SYNTH_TOKEN,
-            doc: "Creates an error with a descriptive message.",
-          },
-          {
-            params: [],
-            returnType: Types.Void,
-            hasParens: true,
-            mangledName: mangleFuncName("init", []),
-            visibility: "public",
-            isStatic: false,
-            isMutating: false,
-            declaringStruct: name,
-            token: SYNTH_TOKEN,
-            doc: "Creates an error with an empty message.",
-          },
-        ],
-      ],
-    ]),
-    staticMethods: new Map(),
-  });
-
-  return {
-    traits: new Map([["Error", errorTrait]]),
-    structs: new Map([
-      ["MathError", makeErrStruct("MathError", "Arithmetic or linear algebra failure.")],
-      ["BoundsError", makeErrStruct("BoundsError", "Index out of bounds or missing Map key.")],
-      ["ValueError", makeErrStruct("ValueError", "Invalid value or empty Optional unwrap.")],
-    ]),
-  };
-}
-
-const BUILTIN_ERRORS = makeBuiltinErrors();
+export * from "./typechecker/model.js";
 
 export class TypeChecker {
   private scope = new Scope();
@@ -297,8 +86,28 @@ export class TypeChecker {
 
   public readonly coercions = new Map<Expr, NumericPrimitiveName>();
   private readonly initStack: InitTracker[] = [];
-  private readonly enclosingHoisted: Array<{ readonly tracker: InitTracker; readonly key: string }> = [];
+  private readonly enclosingHoisted: EnclosingHoisted[] = [];
   private initializingFieldOrder?: number;
+
+  private patternContext(): PatternCheckerContext {
+    return {
+      structs: this.structs,
+      traits: this.traits,
+      enums: this.enums,
+      completionProbe: this.completionProbe,
+      currentOwnerName: this.currentOwnerName,
+      setProbe: (p) => { this.probeResult = p; },
+      checkExpr: (expr, expected) => this.checkExpr(expr, expected),
+      resolveTypeNode: (node) => this.resolveTypeNode(node),
+      conformsTo: this.conformsTo,
+      lookupTraitMethods: (t, m) => this.lookupTraitMethods(t, m),
+      assertMemberAccessible: (v, d, k, n, tok) => this.assertMemberAccessible(v, d, k, n, tok),
+      visPrefix: (v) => this.visPrefix(v),
+      formatOverloadSig: (n, ov, pre) => this.formatOverloadSig(n, ov, pre),
+      recordHover: (tok, k, sig, doc) => this.recordHover(tok, k, sig, doc),
+      recordThrownError: (err, tok) => this.recordThrownError(err, tok),
+    };
+  }
 
   private get currentOwnerName(): string | undefined {
     return this.currentStruct?.name ?? this.currentEnum?.name;
@@ -424,7 +233,7 @@ export class TypeChecker {
         throw new TypeCheckError(`Cannot pass constant '${target.name}' as 'inout'.`, token);
       }
       this.assertNotCapturedInout(target.name, entry, owner, target.token);
-      this.recordVarRead(target.name, owner);
+      recordVarRead(this.initStack, this.enclosingHoisted, target.name, owner);
       this.recordHover(
         target.token,
         entry.isInout ? "parameter" : "variable",
@@ -644,14 +453,14 @@ export class TypeChecker {
     }
 
     // Pass 4: check statements & bodies
-    const topTracker = this.createInitTracker(this.scope);
+    const topTracker = createInitTracker(this.scope);
     this.initStack.push(topTracker);
     try {
       for (let i = 0; i < stmts.length; i++) {
         topTracker.currentIndex = i;
         this.capture(() => this.checkStmt(stmts[i]));
       }
-      this.validateInitOrder(topTracker);
+      validateInitOrder(topTracker, this.diagnostics);
     } finally {
       this.initStack.pop();
     }
@@ -740,7 +549,7 @@ export class TypeChecker {
 
   private hoistTraitMethods(stmt: Extract<Stmt, { kind: "TraitDecl" }>): void {
     const tr = this.traits.get(stmt.identifier.lexeme)!;
-    for (const sig of stmt.methods) {
+    for (const sig of stmt.methods) this.capture(() => {
       const name = sig.identifier.lexeme;
       if (name === "init") {
         throw new TypeCheckError("Traits cannot declare 'init' constructors.", sig.identifier);
@@ -780,13 +589,13 @@ export class TypeChecker {
         doc: sig.docComment,
       });
       tr.methods.set(name, list);
-    }
+    });
   }
 
   private hoistStructMembers(stmt: Extract<Stmt, { kind: "StructDecl" }>): void {
     const st = this.structs.get(stmt.identifier.lexeme)!;
 
-    for (let idx = 0; idx < stmt.members.length; idx++) {
+    for (let idx = 0; idx < stmt.members.length; idx++) this.capture(() => {
       const member = stmt.members[idx];
       if (member.kind === "VarDecl" && member.typeAnnotation) {
         const fieldName = member.name.lexeme;
@@ -836,7 +645,7 @@ export class TypeChecker {
         const visibility: Visibility = member.visibility ?? "public";
         const inoutParams = this.extractInoutParams(member.params);
         if (member.isOperator) {
-          this.validateOperatorDecl(st.name, member.identifier, params, inoutParams);
+          validateOperatorDecl(st.name, member.identifier, params, inoutParams);
         }
         const mangledName = hasParens ? mangleFuncName(methodKey, params, inoutParams) : methodKey;
         this.resolvedNames.set(member, mangledName);
@@ -872,13 +681,13 @@ export class TypeChecker {
         });
         targetMethods.set(methodKey, list);
       }
-    }
+    });
   }
 
   private hoistEnumMembers(stmt: Extract<Stmt, { kind: "EnumDecl" }>): void {
     const en = this.enums.get(stmt.identifier.lexeme)!;
 
-    for (const v of stmt.variants) {
+    for (const v of stmt.variants) this.capture(() => {
       const vName = v.name.lexeme;
       if (en.variants.has(vName)) {
         throw new TypeCheckError(`Duplicate variant '${vName}' in enum '${en.name}'.`, v.name);
@@ -892,9 +701,9 @@ export class TypeChecker {
         fields.set(fName, { type: this.resolveTypeNode(f.typeAnnotation), token: f.name });
       }
       en.variants.set(vName, { name: vName, hasFields: v.hasFields, fields, token: v.name, doc: v.docComment });
-    }
+    });
 
-    for (let idx = 0; idx < stmt.members.length; idx++) {
+    for (let idx = 0; idx < stmt.members.length; idx++) this.capture(() => {
       const member = stmt.members[idx];
       if (member.kind === "VarDecl" && member.typeAnnotation) {
         const fieldName = member.name.lexeme;
@@ -929,7 +738,7 @@ export class TypeChecker {
         const visibility: Visibility = member.visibility ?? "public";
         const inoutParams = this.extractInoutParams(member.params);
         if (member.isOperator) {
-          this.validateOperatorDecl(en.name, member.identifier, params, inoutParams);
+          validateOperatorDecl(en.name, member.identifier, params, inoutParams);
         }
         const mangledName = hasParens ? mangleFuncName(methodKey, params, inoutParams) : methodKey;
         this.resolvedNames.set(member, mangledName);
@@ -966,7 +775,7 @@ export class TypeChecker {
         });
         targetMethods.set(methodKey, list);
       }
-    }
+    });
   }
 
   private validateStructConformance(structName: string): void {
@@ -1425,15 +1234,28 @@ export class TypeChecker {
     return found.returnType!;
   }
 
-  private resolveFuncParams(stmt: Extract<Stmt, { kind: "FuncDecl" }>): Type[] {
+  private resolveFuncParams(stmt: Extract<Stmt, { kind: "FuncDecl" }>, silent = false): Type[] {
     return stmt.params.map((p) => {
       if (!p.typeAnnotation) {
-        throw new TypeCheckError(
-          `Parameter '${p.name.lexeme}' of function '${stmt.identifier.lexeme}' requires a type annotation.`,
-          p.name
-        );
+        if (!silent) {
+          this.diagnostics.push(
+            new TypeCheckError(
+              `Parameter '${p.name.lexeme}' of function '${stmt.identifier.lexeme}' requires a type annotation.`,
+              p.name
+            ).toDiagnostic()
+          );
+        }
+        return Types.Any;
       }
-      return this.resolveTypeNode(p.typeAnnotation);
+      try {
+        return this.resolveTypeNode(p.typeAnnotation);
+      } catch (err) {
+        if (err instanceof QEDError) {
+          if (!silent) this.diagnostics.push(err.toDiagnostic());
+          return Types.Any;
+        }
+        throw err;
+      }
     });
   }
 
@@ -1508,7 +1330,22 @@ export class TypeChecker {
           : undefined;
 
         const initExpr = stmt.initializer!;
-        const initType = this.checkExpr(initExpr, expected);
+        let initType: Type | undefined;
+        try {
+          initType = this.checkExpr(initExpr, expected);
+        } catch (err) {
+          if (err instanceof QEDError) {
+            this.diagnostics.push(err.toDiagnostic());
+          } else {
+            throw err;
+          }
+        }
+        if (initType === undefined) {
+          if (expected || this.collectIntelliSense || this.completionProbe) {
+            this.scope.define(stmt.name.lexeme, { type: expected ?? Types.Any, isConst: stmt.isConst, doc: stmt.docComment });
+          }
+          return;
+        }
 
         if (expected && !isAssignable(initType, expected, this.conformsTo)) {
           throw new TypeCheckError(
@@ -1529,7 +1366,7 @@ export class TypeChecker {
         if (!this.scope.define(stmt.name.lexeme, { type: varType, isConst: stmt.isConst, doc: stmt.docComment })) {
           throw new TypeCheckError(`Variable '${stmt.name.lexeme}' is already declared in this scope.`, stmt.name);
         }
-        const activeTracker = this.findTracker(this.scope);
+        const activeTracker = findInitTracker(this.initStack, this.scope);
         if (activeTracker) {
           activeTracker.varIndex.set(stmt.name.lexeme, activeTracker.currentIndex);
           activeTracker.varNameByIndex.set(activeTracker.currentIndex, stmt.name.lexeme);
@@ -1555,7 +1392,7 @@ export class TypeChecker {
           );
         }
         const finalType = expected ?? initType;
-        const activeTracker = this.findTracker(this.scope);
+        const activeTracker = findInitTracker(this.initStack, this.scope);
         this.bindDestructTarget(stmt.target, finalType, stmt.isConst, activeTracker);
         return;
       }
@@ -1670,7 +1507,7 @@ export class TypeChecker {
         const tStr = st.directTraits.length > 0 ? ` : ${st.directTraits.join(", ")}` : "";
         this.recordHover(stmt.identifier, "struct", `struct ${st.name}${tStr}`, st.doc);
 
-        const topTracker = this.findTracker(this.scope);
+        const topTracker = findInitTracker(this.initStack, this.scope);
         if (topTracker) {
           this.enclosingHoisted.push({ tracker: topTracker, key: `struct:${st.name}` });
         }
@@ -1769,7 +1606,7 @@ export class TypeChecker {
         const tStr = en.directTraits.length > 0 ? ` : ${en.directTraits.join(", ")}` : "";
         this.recordHover(stmt.identifier, "enum", `enum ${en.name}${tStr}`, en.doc);
 
-        const topTracker = this.findTracker(this.scope);
+        const topTracker = findInitTracker(this.initStack, this.scope);
         if (topTracker) {
           this.enclosingHoisted.push({ tracker: topTracker, key: `enum:${en.name}` });
         }
@@ -1865,13 +1702,28 @@ export class TypeChecker {
 
   private checkFuncBody(stmt: Extract<Stmt, { kind: "FuncDecl" }>, isMethod: boolean): void {
     const name = stmt.identifier.lexeme;
-    const paramTypes = this.resolveFuncParams(stmt);
-    const declaredReturn = stmt.returnType
-      ? this.resolveTypeNode(stmt.returnType, true)
-      : isMethod && name === "init"
-        ? Types.Void
-        : undefined;
-    const declaredThrows = stmt.throwsType ? this.resolveErrorType(stmt.throwsType) : undefined;
+    const paramTypes = this.resolveFuncParams(stmt, true);
+
+    let declaredReturn: Type | undefined;
+    if (stmt.returnType) {
+      try {
+        declaredReturn = this.resolveTypeNode(stmt.returnType, true);
+      } catch (err) {
+        if (!(err instanceof QEDError)) throw err;
+      }
+    } else if (isMethod && name === "init") {
+      declaredReturn = Types.Void;
+    }
+
+    let declaredThrows: Type | undefined;
+    if (stmt.throwsType) {
+      try {
+        declaredThrows = this.resolveErrorType(stmt.throwsType);
+      } catch (err) {
+        if (!(err instanceof QEDError)) throw err;
+      }
+    }
+
     const visibility: Visibility = isMethod ? (stmt.visibility ?? "public") : "public";
     const inoutParams = this.extractInoutParams(stmt.params);
     const methodKey = stmt.isOperator ? `op$${name}` : name;
@@ -1930,7 +1782,7 @@ export class TypeChecker {
     const fnCtx: FuncContext = { declaredReturn, declaredThrows, inferredReturns: [], unhandledThrows: [] };
     this.funcStack.push(fnCtx);
 
-    const ownerTracker = !isMethod ? this.findTracker(prevScope) : undefined;
+    const ownerTracker = !isMethod ? findInitTracker(this.initStack, prevScope) : undefined;
     if (ownerTracker) {
       this.enclosingHoisted.push({ tracker: ownerTracker, key: `fn:${mangledName}` });
     }
@@ -2088,7 +1940,7 @@ export class TypeChecker {
         throw new TypeCheckError(`Cannot reassign constant '${target.name}'.`, opToken);
       }
       this.assertNotCapturedInout(target.name, entry, owner, target.token);
-      this.recordVarRead(target.name, owner);
+      recordVarRead(this.initStack, this.enclosingHoisted, target.name, owner);
       this.recordHover(target.token, "variable", `let ${target.name}: ${typeToString(entry.type)}`, entry.doc);
       return entry.type;
     }
@@ -2180,204 +2032,6 @@ export class TypeChecker {
       field.doc
     );
     return field.type;
-  }
-
-  private checkBinary(op: Token, left: Type, right: Type): Type {
-    const fail = (): never => {
-      throw new TypeCheckError(
-        `Operator '${op.lexeme}' cannot be applied to '${typeToString(left)}' and '${typeToString(right)}'.`,
-        op
-      );
-    };
-
-    switch (op.type) {
-      // Additive: numbers, vectors, matrices, string concat
-      case TokenType.PLUS:
-      case TokenType.MINUS: {
-        const num = promoteNumeric(left, right);
-        if (num) return num;
-
-        if (left.kind === "Vector" && right.kind === "Vector") {
-          return { kind: "Vector", element: promoteNumeric(left.element, right.element)! };
-        }
-        if (left.kind === "Matrix" && right.kind === "Matrix") {
-          return { kind: "Matrix", element: promoteNumeric(left.element, right.element)! };
-        }
-
-        const isStr = (t: Type) => t.kind === "Primitive" && t.name === "String";
-        const isVoidLike = (t: Type) =>
-          t.kind === "Primitive" && (t.name === "Void" || t.name === "Never");
-
-        if (
-          op.type === TokenType.PLUS &&
-          ((isStr(left) && !isVoidLike(right)) || (isStr(right) && !isVoidLike(left)))
-        ) {
-          return Types.String;
-        }
-
-        return fail();
-      }
-
-      // Multiplicative: numbers, scalar*vec/mat, mat*vec, mat*mat, dot product
-      case TokenType.STAR: {
-        const num = promoteNumeric(left, right);
-        if (num) return num;
-
-        if (isNumeric(left) && right.kind === "Vector") {
-          return { kind: "Vector", element: promoteNumeric(left, right.element)! };
-        }
-        if (left.kind === "Vector" && isNumeric(right)) {
-          return { kind: "Vector", element: promoteNumeric(left.element, right)! };
-        }
-        if (isNumeric(left) && right.kind === "Matrix") {
-          return { kind: "Matrix", element: promoteNumeric(left, right.element)! };
-        }
-        if (left.kind === "Matrix" && isNumeric(right)) {
-          return { kind: "Matrix", element: promoteNumeric(left.element, right)! };
-        }
-        if (left.kind === "Matrix" && right.kind === "Vector") {
-          return { kind: "Vector", element: promoteNumeric(left.element, right.element)! };
-        }
-        if (left.kind === "Vector" && right.kind === "Matrix") {
-          return { kind: "Vector", element: promoteNumeric(left.element, right.element)! };
-        }
-        if (left.kind === "Matrix" && right.kind === "Matrix") {
-          return { kind: "Matrix", element: promoteNumeric(left.element, right.element)! };
-        }
-        if (left.kind === "Vector" && right.kind === "Vector") {
-          return promoteNumeric(left.element, right.element)!;
-        }
-        return fail();
-      }
-
-      // True division
-      case TokenType.SLASH: {
-        const num = promoteNumeric(left, right);
-        if (num) return isInteger(num) ? Types.Double : num;
-
-        if (left.kind === "Vector" && isNumeric(right)) {
-          const elem = promoteNumeric(left.element, right)!;
-          return { kind: "Vector", element: isInteger(elem) ? Types.Double : elem };
-        }
-        if (left.kind === "Matrix" && isNumeric(right)) {
-          const elem = promoteNumeric(left.element, right)!;
-          return { kind: "Matrix", element: isInteger(elem) ? Types.Double : elem };
-        }
-        return fail();
-      }
-
-      // Power: numbers and Matrix ** Int
-      case TokenType.STAR_STAR: {
-        const num = promoteNumeric(left, right);
-        if (num) return num;
-        if (left.kind === "Matrix" && isInteger(right)) {
-          const isComplex =
-            left.element.kind === "Primitive" && left.element.name === "Complex";
-          return { kind: "Matrix", element: isComplex ? Types.Complex : Types.Double };
-        }
-        return fail();
-      }
-
-      // Integer-only arithmetic & bitwise
-      case TokenType.DIV:
-      case TokenType.PERCENT:
-      case TokenType.AMP:
-      case TokenType.PIPE:
-      case TokenType.CARET:
-      case TokenType.LESS_LESS:
-      case TokenType.GREATER_GREATER:
-        return promoteInteger(left, right) ?? fail();
-
-      // Vector cross product
-      case TokenType.CROSS: {
-        if (left.kind === "Vector" && right.kind === "Vector") {
-          return { kind: "Vector", element: promoteNumeric(left.element, right.element)! };
-        }
-        return fail();
-      }
-
-      // Set algebra
-      case TokenType.UNION:
-      case TokenType.INTER:
-      case TokenType.BACKSLASH:
-        if (left.kind === "Set" && right.kind === "Set" && typeEquals(left.element, right.element)) {
-          return left;
-        }
-        return fail();
-
-      // Ordering
-      case TokenType.LESS:
-      case TokenType.LESS_EQUAL:
-      case TokenType.GREATER:
-      case TokenType.GREATER_EQUAL:
-        if (isOrderedNumeric(left) && isOrderedNumeric(right)) return Types.Boolean;
-        if (
-          left.kind === "Primitive" && left.name === "String" &&
-          right.kind === "Primitive" && right.name === "String"
-        ) {
-          return Types.Boolean;
-        }
-        if (
-          left.kind === "Tuple" &&
-          right.kind === "Tuple" &&
-          typeEquals(left, right) &&
-          isOrdered(left)
-        ) {
-          return Types.Boolean;
-        }
-        return fail();
-
-      // Approximate equality (~=)
-      case TokenType.TILDE_EQUAL:
-        if (
-          (isNumeric(left) && isNumeric(right)) ||
-          (left.kind === "Vector" && right.kind === "Vector") ||
-          (left.kind === "Matrix" && right.kind === "Matrix")
-        ) {
-          return Types.Boolean;
-        }
-        return fail();
-
-      // Exact equality
-      case TokenType.EQUAL_EQUAL:
-      case TokenType.BANG_EQUAL:
-        if (
-          promoteNumeric(left, right) ||
-          (left.kind === "Vector" && right.kind === "Vector") ||
-          (left.kind === "Matrix" && right.kind === "Matrix") ||
-          isAssignable(left, right, this.conformsTo) ||
-          isAssignable(right, left, this.conformsTo)
-        ) {
-          return Types.Boolean;
-        }
-        return fail();
-
-      // Logical
-      case TokenType.AMP_AMP:
-      case TokenType.PIPE_PIPE:
-        if (isAssignable(left, Types.Boolean, this.conformsTo) && isAssignable(right, Types.Boolean, this.conformsTo)) {
-          return Types.Boolean;
-        }
-        return fail();
-
-      // Membership
-      case TokenType.IN:
-        if ((right.kind === "List" || right.kind === "Set" || right.kind === "Deque" || right.kind === "Heap")
-          && isAssignable(left, right.element, this.conformsTo)) {
-          return Types.Boolean;
-        }
-        if (right.kind === "Map" && isAssignable(left, right.key, this.conformsTo)) return Types.Boolean;
-        if (
-          left.kind === "Primitive" && left.name === "String" &&
-          right.kind === "Primitive" && right.name === "String"
-        ) {
-          return Types.Boolean;
-        }
-        return fail();
-
-      default:
-        return fail();
-    }
   }
 
   private checkHomogeneousElements(
@@ -3173,6 +2827,7 @@ export class TypeChecker {
             symbols: this.snapshotVisibleSymbols(),
             inStruct: Boolean(this.currentStruct || this.currentEnum),
             inMethod: Boolean(this.currentMethodName),
+            ownerKind: this.currentEnum ? "enum" : this.currentStruct ? "struct" : undefined
           };
           return Types.Any;
         }
@@ -3197,7 +2852,7 @@ export class TypeChecker {
           }
           this.resolvedNames.set(expr, chosen.mangledName);
           this.recordHover(expr.token, "function", this.formatOverloadSig(expr.name, chosen), chosen.doc);
-          this.recordHoistedRef(`fn:${chosen.mangledName}`, expr.name, owner, expr.token);
+          recordHoistedRef(this.initStack, this.enclosingHoisted, `fn:${chosen.mangledName}`, expr.name, owner, expr.token);
           return chosen.hasParens
             ? { kind: "Function", params: chosen.params, ...(chosen.inoutParams ? { inoutParams: chosen.inoutParams } : {}), returnType: chosen.returnType, throwsType: chosen.throwsType, hasParens: true }
             : chosen.returnType;
@@ -3214,7 +2869,7 @@ export class TypeChecker {
           entry.doc
         );
         this.assertNotCapturedInout(expr.name, entry, owner, expr.token);
-        this.recordVarRead(expr.name, owner);
+        recordVarRead(this.initStack, this.enclosingHoisted, expr.name, owner);
         if (entry.type.kind === "Function" && entry.type.hasParens === false) {
           return entry.type.returnType;
         }
@@ -3256,6 +2911,14 @@ export class TypeChecker {
           return this.resolveEnumStaticOrVariant(expr.object.name, expr, expected);
         }
         if (this.initializingFieldOrder !== undefined && expr.object.kind === "ThisExpr") {
+          if (this.completionProbe && expr.name.lexeme === this.completionProbe) {
+            this.probeResult = {
+              kind: "member",
+              objType: { kind: "Struct", name: this.currentStruct!.name },
+              currentStruct: this.currentStruct!.name,
+            };
+            return Types.Any;
+          }
           const stType: Type = { kind: "Struct", name: this.currentStruct!.name };
           this.exprTypes.set(expr.object, stType);
           const field = this.checkThisFieldInInit(expr.name);
@@ -3263,6 +2926,14 @@ export class TypeChecker {
           return field.type;
         }
         if (this.initAssigned && expr.object.kind === "ThisExpr") {
+          if (this.completionProbe && expr.name.lexeme === this.completionProbe) {
+            this.probeResult = {
+              kind: "member",
+              objType: { kind: "Struct", name: this.currentStruct!.name },
+              currentStruct: this.currentStruct!.name,
+            };
+            return Types.Any;
+          }
           const st = this.currentStruct!;
           const prop = expr.name.lexeme;
           this.exprTypes.set(expr.object, { kind: "Struct", name: st.name });
@@ -3303,7 +2974,7 @@ export class TypeChecker {
             const stInfo = this.structs.get(stName)!;
             const initOverloads = stInfo.methods.get("init") ?? [];
             if (this.initStack.length > 0) {
-              this.recordHoistedRef(`struct:${stName}`, stName, this.initStack[0].scope, expr.object.token);
+              recordHoistedRef(this.initStack, this.enclosingHoisted, `struct:${stName}`, stName, this.initStack[0].scope, expr.object.token);
             }
             if (initOverloads.length === 0) {
               this.checkCallArgs(expr.args, [], stName, expr.token);
@@ -3337,7 +3008,7 @@ export class TypeChecker {
               if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
               this.resolvedNames.set(expr.object, chosen.mangledName);
               this.recordHover(expr.object.token, "function", this.formatOverloadSig(expr.object.name, chosen), chosen.doc);
-              this.recordHoistedRef(`fn:${chosen.mangledName}`, expr.object.name, owner, expr.object.token);
+              recordHoistedRef(this.initStack, this.enclosingHoisted, `fn:${chosen.mangledName}`, expr.object.name, owner, expr.object.token);
               return chosen.returnType;
             }
           }
@@ -3485,7 +3156,7 @@ export class TypeChecker {
             throw new TypeCheckError(`Cannot reassign constant '${expr.target.name}'.`, expr.token);
           }
           this.assertNotCapturedInout(expr.target.name, entry, owner, expr.token);
-          this.recordVarRead(expr.target.name, owner);
+          recordVarRead(this.initStack, this.enclosingHoisted, expr.target.name, owner);
           const valueType = this.checkExpr(expr.value, entry.type);
           if (!isAssignable(valueType, entry.type, this.conformsTo)) {
             throw new TypeCheckError(
@@ -3518,6 +3189,24 @@ export class TypeChecker {
 
         if (expr.target.kind === "MemberAccess") {
           const prop = expr.target.name.lexeme;
+          if (this.completionProbe && prop === this.completionProbe) {
+            if (
+              expr.target.object.kind === "Identifier" &&
+              !this.scope.lookup(expr.target.object.name)
+            ) {
+              if (this.structs.has(expr.target.object.name)) {
+                this.probeResult = { kind: "static", structName: expr.target.object.name, currentStruct: this.currentStruct?.name };
+                return Types.Any;
+              }
+              if (this.enums.has(expr.target.object.name)) {
+                this.probeResult = { kind: "enumMember", enumName: expr.target.object.name, currentOwner: this.currentOwnerName };
+                return Types.Any;
+              }
+            }
+            const objType = this.checkExpr(expr.target.object);
+            this.probeResult = { kind: "member", objType, currentStruct: this.currentOwnerName };
+            return Types.Any;
+          }
 
           // Static field assignment
           if (
@@ -3638,7 +3327,7 @@ export class TypeChecker {
         const valueType = this.checkExpr(expr.value);
         const resultType =
           this.resolveBinaryOperator(expr, expr.operator, targetType, valueType, undefined, expr.value) ??
-          this.checkBinary(expr.operator, targetType, valueType);
+          checkBinary(expr.operator, targetType, valueType, this.conformsTo);
         if (!isAssignable(resultType, targetType, this.conformsTo)) {
           throw new TypeCheckError(
             `Cannot assign result of '${expr.token.lexeme}' ('${typeToString(resultType)}') back to '${typeToString(targetType)}'.`,
@@ -3671,6 +3360,12 @@ export class TypeChecker {
         const seen = new Set<string>();
         for (const upd of expr.updates) {
           const prop = upd.name.lexeme;
+
+          if (this.completionProbe && prop === this.completionProbe) {
+            this.probeResult = { kind: "structFields", structName: st.name, provided: seen, writeOnly: true, currentOwner: this.currentOwnerName };
+            return targetType;
+          }
+
           if (seen.has(prop)) {
             throw new TypeCheckError(`Duplicate field '${prop}' in 'with' expression.`, upd.name);
           }
@@ -3691,6 +3386,7 @@ export class TypeChecker {
           this.recordCoercion(upd.value, valType, field.type);
           this.recordHover(upd.name, "field", `${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`, field.doc);
         }
+
         return targetType;
       }
 
@@ -3709,11 +3405,15 @@ export class TypeChecker {
           throw new TypeCheckError(`Unit variant '${enumName}.${varName}' takes no fields; omit '{}'.`, expr.variant);
         }
         if (this.initStack.length > 0) {
-          this.recordHoistedRef(`enum:${enumName}`, enumName, this.initStack[0].scope, expr.enumName);
+          recordHoistedRef(this.initStack, this.enclosingHoisted, `enum:${enumName}`, enumName, this.initStack[0].scope, expr.enumName);
         }
         const provided = new Set<string>();
         for (const f of expr.fields) {
           const fName = f.name.lexeme;
+          if (this.completionProbe && fName === this.completionProbe) {
+            this.probeResult = { kind: "variantFields", enumName, variantName: varName, provided };
+            return { kind: "Enum", name: enumName };
+          }
           if (provided.has(fName)) {
             throw new TypeCheckError(`Duplicate field '${fName}' in '${enumName}.${varName}'.`, f.name);
           }
@@ -3749,7 +3449,7 @@ export class TypeChecker {
         const right = this.checkExpr(expr.right);
         const custom = this.resolveBinaryOperator(expr, expr.operator, left, right, expr.left, expr.right);
         if (custom) return custom;
-        return this.checkBinary(expr.operator, left, right);
+        return checkBinary(expr.operator, left, right, this.conformsTo);
       }
 
       case "ApproxEqual": {
@@ -3766,7 +3466,7 @@ export class TypeChecker {
             expr.withinToken
           );
         }
-        return this.checkBinary(expr.operator, left, right);
+        return checkBinary(expr.operator, left, right, this.conformsTo);
       }
 
       case "Unary": {
@@ -3889,23 +3589,33 @@ export class TypeChecker {
         }
 
         if (expr.unreachable && expr.unreachable.length > 0) {
-          throw new TypeCheckError("Unreachable code detected in block.", expr.token);
+          this.diagnostics.push(
+            new TypeCheckError("Unreachable code detected in block.", expr.token).toDiagnostic()
+          );
         }
 
         const prevScope = this.scope;
         this.scope = new Scope(prevScope);
-        const blockTracker = this.createInitTracker(this.scope);
+        const blockTracker = createInitTracker(this.scope);
         this.initStack.push(blockTracker);
         try {
           for (const stmt of expr.statements) {
             if (stmt.kind === "FuncDecl") {
-              this.hoistFuncSignature(stmt);
+              this.capture(() => this.hoistFuncSignature(stmt));
             }
           }
           for (let i = 0; i < expr.statements.length; i++) {
             blockTracker.currentIndex = i;
             this.capture(() => this.checkStmt(expr.statements[i]));
           }
+
+          const checkUnreachableForIde = (): void => {
+            if ((this.collectIntelliSense || this.completionProbe) && expr.unreachable) {
+              for (const u of expr.unreachable) {
+                this.capture(() => this.checkStmt(u));
+              }
+            }
+          };
 
           const last = expr.statements[expr.statements.length - 1];
           if (
@@ -3914,13 +3624,15 @@ export class TypeChecker {
             last?.kind === "ContinueStmt" ||
             last?.kind === "ThrowStmt"
           ) {
-            this.validateInitOrder(blockTracker);
+            checkUnreachableForIde();
+            validateInitOrder(blockTracker, this.diagnostics);
             return Types.Never;
           }
 
           blockTracker.currentIndex = expr.statements.length;
           const result = expr.returnExpr ? this.checkExpr(expr.returnExpr, expected) : Types.Void;
-          this.validateInitOrder(blockTracker);
+          checkUnreachableForIde();
+          validateInitOrder(blockTracker, this.diagnostics);
           return result;
         } finally {
           this.initStack.pop();
@@ -4020,16 +3732,25 @@ export class TypeChecker {
         const subjectType = this.checkExpr(expr.expr);
         if (expr.arms.length === 0) return Types.Void;
 
+        const patCtx = this.patternContext();
         let resultType: Type | undefined;
         const armResults: Array<{ expr: Expr; type: Type }> = [];
 
         for (const arm of expr.arms) {
           const bindings = new Map<string, { readonly type: Type; readonly token: Token }>();
-          this.checkPattern(arm.pattern, subjectType, bindings, false);
+          try {
+            checkPattern(patCtx, arm.pattern, subjectType, bindings, false);
+          } catch (err) {
+            if (err instanceof QEDError) {
+              this.diagnostics.push(err.toDiagnostic());
+              continue;
+            }
+            throw err;
+          }
 
           const prevScope = this.scope;
           this.scope = new Scope(prevScope);
-          let armType: Type;
+          let armType: Type | undefined;
           try {
             for (const [bName, bInfo] of bindings) {
               this.scope.define(bName, { type: bInfo.type, isConst: true });
@@ -4037,38 +3758,52 @@ export class TypeChecker {
             }
 
             if (arm.guard) {
-              const guardType = this.checkExpr(arm.guard, Types.Boolean);
-              if (!isAssignable(guardType, Types.Boolean, this.conformsTo)) {
-                throw new TypeCheckError(
-                  `Match guard must be Boolean, got '${typeToString(guardType)}'.`,
-                  arm.pattern.token
-                );
-              }
+              this.capture(() => {
+                const guardType = this.checkExpr(arm.guard!, Types.Boolean);
+                if (!isAssignable(guardType, Types.Boolean, this.conformsTo)) {
+                  throw new TypeCheckError(
+                    `Match guard must be Boolean, got '${typeToString(guardType)}'.`,
+                    arm.pattern.token
+                  );
+                }
+              });
             }
 
-            armType = this.checkExpr(arm.success, expected);
+            try {
+              armType = this.checkExpr(arm.success, expected);
+            } catch (err) {
+              if (err instanceof QEDError) {
+                this.diagnostics.push(err.toDiagnostic());
+              } else {
+                throw err;
+              }
+            }
           } finally {
             this.scope = prevScope;
           }
 
+          if (!armType) continue;
           armResults.push({ expr: arm.success, type: armType });
           if (!resultType) {
             resultType = armType;
           } else {
             const merged = commonType(resultType, armType, this.conformsTo, this.commonTraitAncestor);
             if (!merged) {
-              throw new TypeCheckError(
-                `Incompatible 'match' arm types: '${typeToString(resultType)}' and '${typeToString(armType)}'.`,
-                expr.token
+              this.diagnostics.push(
+                new TypeCheckError(
+                  `Incompatible 'match' arm types: '${typeToString(resultType)}' and '${typeToString(armType)}'.`,
+                  expr.token
+                ).toDiagnostic()
               );
+            } else {
+              resultType = merged;
             }
-            resultType = merged;
           }
         }
 
         if (!resultType) return Types.Void;
 
-        const missingDesc = this.findMissingMatchCases(subjectType, expr.arms);
+        const missingDesc = findMissingMatchCases(patCtx, subjectType, expr.arms);
         if (missingDesc !== undefined) {
           if (
             resultType.kind === "Primitive" &&
@@ -4372,399 +4107,6 @@ export class TypeChecker {
       `Type '${typeToString(iterable)}' is not iterable in a 'for' loop.`,
       token
     );
-  }
-
-  private checkPattern(
-    pat: Pattern,
-    subjectType: Type,
-    bindings: Map<string, { readonly type: Type; readonly token: Token }>,
-    inOrPat: boolean
-  ): void {
-    const bindVar = (tok: Token, type: Type): void => {
-      if (inOrPat) {
-        throw new TypeCheckError(
-          `Variable binding '${tok.lexeme}' is not allowed inside '|' or-patterns.`,
-          tok
-        );
-      }
-      if (bindings.has(tok.lexeme)) {
-        throw new TypeCheckError(`Duplicate pattern binding '${tok.lexeme}' in match arm.`, tok);
-      }
-      bindings.set(tok.lexeme, { type, token: tok });
-    };
-
-    switch (pat.kind) {
-      case "WildcardPat":
-        return;
-
-      case "LiteralPat": {
-        const litType = this.checkExpr(pat.expr, subjectType);
-        if (!isAssignable(litType, subjectType, this.conformsTo)) {
-          throw new TypeCheckError(
-            `Pattern of type '${typeToString(litType)}' cannot match value of type '${typeToString(subjectType)}'.`,
-            pat.token
-          );
-        }
-        return;
-      }
-
-      case "BindingPat": {
-        const name = pat.name.lexeme;
-        if (this.structs.has(name) || this.traits.has(name) || this.enums.has(name)) {
-          const hint = this.enums.has(name)
-            ? `'${name}.Variant'`
-            : `'_: ${name}' or '${name} {}'`;
-          throw new TypeCheckError(
-            `Cannot bind variable '${name}' because it names a type; use ${hint} instead.`,
-            pat.name
-          );
-        }
-        bindVar(pat.name, subjectType);
-        return;
-      }
-
-      case "TypedPat": {
-        const targetType = this.resolveTypeNode(pat.typeAnnotation);
-        const compatible =
-          typeEquals(targetType, subjectType) ||
-          (subjectType.kind === "Trait" &&
-            ((targetType.kind === "Struct" && this.conformsTo(targetType.name, subjectType.name)) ||
-              (targetType.kind === "Enum" && this.conformsTo(targetType.name, subjectType.name)) ||
-              targetType.kind === "Trait")) ||
-          ((subjectType.kind === "Struct" || subjectType.kind === "Enum") &&
-            targetType.kind === "Trait" &&
-            this.conformsTo(subjectType.name, targetType.name));
-
-        if (!compatible) {
-          const hint =
-            subjectType.kind === "Optional"
-              ? ` Unwrap the optional with 'Some(...: ${typeToString(targetType)})'.`
-              : "";
-          throw new TypeCheckError(
-            `Type pattern ':${typeToString(targetType)}' cannot match value of type '${typeToString(subjectType)}'.${hint}`,
-            pat.token
-          );
-        }
-
-        if (pat.binding) bindVar(pat.binding, targetType);
-        return;
-      }
-
-      case "SomePat": {
-        if (subjectType.kind !== "Optional") {
-          throw new TypeCheckError(
-            `Pattern 'Some(...)' can only match an Optional type, got '${typeToString(subjectType)}'.`,
-            pat.token
-          );
-        }
-        this.checkPattern(pat.inner, subjectType.inner, bindings, inOrPat);
-        return;
-      }
-
-      case "StructPat": {
-        const typeName = pat.typeName.lexeme;
-        if (this.enums.has(typeName)) {
-          throw new TypeCheckError(
-            `Use '${typeName}.Variant { ... }' to destructure enum '${typeName}'.`,
-            pat.typeName
-          );
-        }
-        const st = this.structs.get(typeName);
-        const tr = this.traits.get(typeName);
-        if (!st && !tr) {
-          throw new TypeCheckError(`Unknown struct or trait '${typeName}' in pattern.`, pat.typeName);
-        }
-
-        if (st) {
-          const ok =
-            (subjectType.kind === "Struct" && subjectType.name === st.name) ||
-            (subjectType.kind === "Trait" && this.conformsTo(st.name, subjectType.name));
-          if (!ok) {
-            throw new TypeCheckError(
-              `Struct pattern '${st.name}' cannot match value of type '${typeToString(subjectType)}'.`,
-              pat.typeName
-            );
-          }
-          const trStr = st.directTraits.length > 0 ? ` : ${st.directTraits.join(", ")}` : "";
-          this.recordHover(pat.typeName, "struct", `struct ${st.name}${trStr}`, st.doc);
-        } else if (tr) {
-          const ok =
-            subjectType.kind === "Trait" ||
-            ((subjectType.kind === "Struct" || subjectType.kind === "Enum") &&
-              this.conformsTo(subjectType.name, tr.name));
-          if (!ok) {
-            throw new TypeCheckError(
-              `Trait pattern '${tr.name}' cannot match value of type '${typeToString(subjectType)}'.`,
-              pat.typeName
-            );
-          }
-          this.recordHover(pat.typeName, "trait", `trait ${tr.name}`, tr.doc);
-        }
-
-        const seen = new Set<string>();
-        for (const fp of pat.fields) {
-          const prop = fp.field.lexeme;
-          if (seen.has(prop)) {
-            throw new TypeCheckError(`Duplicate field '${prop}' in '${typeName}' pattern.`, fp.field);
-          }
-          seen.add(prop);
-
-          let fieldType: Type | undefined;
-          if (st) {
-            const field = st.fields.get(prop);
-            if (field) {
-              this.assertMemberAccessible(field.getVisibility, st.name, "field", prop, fp.field);
-              fieldType = field.type;
-              this.recordHover(
-                fp.field,
-                "field",
-                `${this.visPrefix(field.getVisibility)}${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`,
-                field.doc
-              );
-            } else {
-              const getter = (st.methods.get(prop) ?? []).find((m) => !m.hasParens && !m.isMutating);
-              if (getter) {
-                this.assertMemberAccessible(getter.visibility, st.name, "method", prop, fp.field);
-                if (getter.returnType === undefined) {
-                  throw new TypeCheckError(
-                    `Getter '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
-                    fp.field
-                  );
-                }
-                if (getter.throwsType) this.recordThrownError(getter.throwsType, fp.field);
-                fieldType = getter.returnType;
-                this.recordHover(fp.field, "method", this.formatOverloadSig(`${st.name}.${prop}`, getter), getter.doc);
-              }
-            }
-          } else if (tr) {
-            const getter = this.lookupTraitMethods(tr.name, prop).find((m) => !m.hasParens && !m.isMutating);
-            if (getter) {
-              if (getter.throwsType) this.recordThrownError(getter.throwsType, fp.field);
-              fieldType = getter.returnType!;
-              this.recordHover(fp.field, "method", this.formatOverloadSig(`${tr.name}.${prop}`, getter), getter.doc);
-            }
-          }
-
-          if (!fieldType) {
-            throw new TypeCheckError(
-              `${st ? "Struct" : "Trait"} '${typeName}' has no readable field or getter '${prop}'.`,
-              fp.field
-            );
-          }
-
-          this.checkPattern(fp.pattern, fieldType, bindings, inOrPat);
-        }
-        return;
-      }
-
-      case "EnumPat": {
-        const enumName = pat.enumName.lexeme;
-        const varName = pat.variant.lexeme;
-        const en = this.enums.get(enumName);
-        if (!en) {
-          throw new TypeCheckError(`Unknown enum '${enumName}' in pattern.`, pat.enumName);
-        }
-        const ok =
-          (subjectType.kind === "Enum" && subjectType.name === enumName) ||
-          (subjectType.kind === "Trait" && this.conformsTo(enumName, subjectType.name));
-        if (!ok) {
-          throw new TypeCheckError(
-            `Enum pattern '${enumName}.${varName}' cannot match value of type '${typeToString(subjectType)}'.`,
-            pat.enumName
-          );
-        }
-        const variant = en.variants.get(varName);
-        if (!variant) {
-          throw new TypeCheckError(`Enum '${enumName}' has no variant '${varName}'.`, pat.variant);
-        }
-        if (!variant.hasFields && pat.hasBraces) {
-          throw new TypeCheckError(
-            `Unit variant '${enumName}.${varName}' has no fields; omit '{}'.`,
-            pat.variant
-          );
-        }
-        if (variant.hasFields && !pat.hasBraces) {
-          throw new TypeCheckError(
-            `Payload variant '${enumName}.${varName}' requires '{ ... }' (use '${enumName}.${varName} {}' to ignore fields).`,
-            pat.variant
-          );
-        }
-        this.recordHover(pat.enumName, "enum", `enum ${en.name}`, en.doc);
-        this.recordHover(pat.variant, "field", `${en.name}.${varName}`, variant.doc);
-
-        const seen = new Set<string>();
-        for (const fp of pat.fields) {
-          const prop = fp.field.lexeme;
-          if (seen.has(prop)) {
-            throw new TypeCheckError(`Duplicate field '${prop}' in '${enumName}.${varName}' pattern.`, fp.field);
-          }
-          seen.add(prop);
-          const fInfo = variant.fields.get(prop);
-          if (!fInfo) {
-            throw new TypeCheckError(`Variant '${enumName}.${varName}' has no field '${prop}'.`, fp.field);
-          }
-          this.recordHover(fp.field, "field", `${enumName}.${varName}.${prop}: ${typeToString(fInfo.type)}`);
-          this.checkPattern(fp.pattern, fInfo.type, bindings, inOrPat);
-        }
-        return;
-      }
-
-      case "TuplePat": {
-        if (subjectType.kind !== "Tuple") {
-          throw new TypeCheckError(
-            `Tuple pattern cannot match value of type '${typeToString(subjectType)}'.`,
-            pat.token
-          );
-        }
-        if (subjectType.elements.length !== pat.elements.length) {
-          throw new TypeCheckError(
-            `Tuple pattern expects ${pat.elements.length} element(s), got ${subjectType.elements.length} in '${typeToString(subjectType)}'.`,
-            pat.token
-          );
-        }
-        for (let i = 0; i < pat.elements.length; i++) {
-          this.checkPattern(pat.elements[i], subjectType.elements[i], bindings, inOrPat);
-        }
-        return;
-      }
-
-      case "OrPat": {
-        for (const sub of pat.patterns) {
-          this.checkPattern(sub, subjectType, bindings, true);
-        }
-        return;
-      }
-    }
-  }
-
-  private isPatternIrrefutable(pat: Pattern, subjectType: Type): boolean {
-    switch (pat.kind) {
-      case "WildcardPat":
-      case "BindingPat":
-        return true;
-
-      case "TypedPat": {
-        const targetType = this.resolveTypeNode(pat.typeAnnotation);
-        return isRepresentationSubtype(subjectType, targetType, this.conformsTo);
-      }
-
-      case "StructPat": {
-        const typeName = pat.typeName.lexeme;
-        const st = this.structs.get(typeName);
-        if (!st) {
-          const tr = this.traits.get(typeName);
-          if (!tr) return false;
-          const coversType =
-            (subjectType.kind === "Trait" || subjectType.kind === "Struct" || subjectType.kind === "Enum") &&
-            this.conformsTo(subjectType.name, tr.name);
-          if (!coversType) return false;
-          return pat.fields.every((fp) => {
-            const getter = this.lookupTraitMethods(tr.name, fp.field.lexeme).find((m) => !m.hasParens && !m.isMutating);
-            return getter?.returnType !== undefined && this.isPatternIrrefutable(fp.pattern, getter.returnType);
-          });
-        }
-        if (subjectType.kind !== "Struct" || subjectType.name !== st.name) return false;
-        return pat.fields.every((fp) => {
-          const field = st.fields.get(fp.field.lexeme);
-          const fType =
-            field?.type ??
-            (st.methods.get(fp.field.lexeme) ?? []).find((m) => !m.hasParens && !m.isMutating)?.returnType;
-          return fType !== undefined && this.isPatternIrrefutable(fp.pattern, fType);
-        });
-      }
-
-      case "TuplePat":
-        return (
-          subjectType.kind === "Tuple" &&
-          subjectType.elements.length === pat.elements.length &&
-          pat.elements.every((p, i) => this.isPatternIrrefutable(p, subjectType.elements[i]))
-        );
-
-      case "OrPat":
-        return pat.patterns.some((p) => this.isPatternIrrefutable(p, subjectType));
-
-      default:
-        return false;
-    }
-  }
-
-  private flattenOrPatterns(pats: readonly Pattern[]): Pattern[] {
-    const out: Pattern[] = [];
-    const visit = (p: Pattern) => {
-      if (p.kind === "OrPat") {
-        for (const sub of p.patterns) visit(sub);
-      } else {
-        out.push(p);
-      }
-    };
-    for (const p of pats) visit(p);
-    return out;
-  }
-
-  private findMissingInPatterns(subjectType: Type, rawPats: readonly Pattern[]): string | undefined {
-    const pats = this.flattenOrPatterns(rawPats);
-
-    if (pats.some((p) => this.isPatternIrrefutable(p, subjectType))) {
-      return undefined;
-    }
-
-    if (subjectType.kind === "Primitive" && subjectType.name === "Boolean") {
-      const hasTrue = pats.some((p) => p.kind === "LiteralPat" && p.expr.kind === "BooleanLit" && p.expr.value);
-      const hasFalse = pats.some((p) => p.kind === "LiteralPat" && p.expr.kind === "BooleanLit" && !p.expr.value);
-      if (hasTrue && hasFalse) return undefined;
-      return !hasTrue && !hasFalse ? "missing 'true' and 'false'" : !hasTrue ? "missing 'true'" : "missing 'false'";
-    }
-
-    if (subjectType.kind === "Optional") {
-      const hasNone = pats.some((p) => p.kind === "LiteralPat" && p.expr.kind === "NoneLit");
-      const someInners = pats
-        .filter((p): p is Extract<Pattern, { kind: "SomePat" }> => p.kind === "SomePat")
-        .map((p) => p.inner);
-      const missingSome =
-        someInners.length === 0
-          ? "missing 'Some(...)'"
-          : this.findMissingInPatterns(subjectType.inner, someInners);
-
-      if (hasNone && missingSome === undefined) return undefined;
-      if (!hasNone && missingSome !== undefined) return "missing 'None' and 'Some(...)'";
-      return !hasNone ? "missing 'None'" : `in 'Some(...)': ${missingSome}`;
-    }
-
-    if (subjectType.kind === "Enum") {
-      const en = this.enums.get(subjectType.name);
-      if (!en || en.variants.size === 0) return `no cases covered for '${subjectType.name}'`;
-
-      const missing: string[] = [];
-      for (const [vName, vInfo] of en.variants) {
-        const matching = pats.filter(
-          (p): p is Extract<Pattern, { kind: "EnumPat" }> =>
-            p.kind === "EnumPat" && p.enumName.lexeme === en.name && p.variant.lexeme === vName
-        );
-        if (matching.length === 0) {
-          missing.push(`${en.name}.${vName}`);
-          continue;
-        }
-        if (vInfo.hasFields) {
-          const fullyCovered = matching.some((m) =>
-            m.fields.every((fp) => {
-              const fInfo = vInfo.fields.get(fp.field.lexeme);
-              return fInfo !== undefined && this.isPatternIrrefutable(fp.pattern, fInfo.type);
-            })
-          );
-          if (!fullyCovered) missing.push(`${en.name}.${vName}`);
-        }
-      }
-
-      if (missing.length === 0) return undefined;
-      return `missing variant(s): ${missing.join(", ")}`;
-    }
-
-    return `not all cases of '${typeToString(subjectType)}' are covered`;
-  }
-
-  private findMissingMatchCases(subjectType: Type, arms: readonly MatchArm[]): string | undefined {
-    const unguarded = arms.filter((a) => !a.guard).map((a) => a.pattern);
-    return this.findMissingInPatterns(subjectType, unguarded);
   }
 
   private isAtLeastAsSpecific(a: FuncOverload, b: FuncOverload): boolean {
@@ -5354,148 +4696,6 @@ export class TypeChecker {
     }
 
     // Top-level scripts & REPL allow uncaught throws
-  }
-
-  private createInitTracker(scope: Scope): InitTracker {
-    return {
-      scope,
-      currentIndex: 0,
-      varIndex: new Map(),
-      varNameByIndex: new Map(),
-      captures: new Map(),
-      deps: new Map(),
-      refSites: [],
-    };
-  }
-
-  private findTracker(scope: Scope): InitTracker | undefined {
-    for (let i = this.initStack.length - 1; i >= 0; i--) {
-      if (this.initStack[i].scope === scope) return this.initStack[i];
-    }
-    return undefined;
-  }
-
-  private recordVarRead(name: string, owner: Scope): void {
-    const tracker = this.findTracker(owner);
-    if (!tracker) return;
-    const vIdx = tracker.varIndex.get(name);
-    if (vIdx === undefined) return;
-
-    for (const enc of this.enclosingHoisted) {
-      if (enc.tracker === tracker) {
-        let set = tracker.captures.get(enc.key);
-        if (!set) {
-          set = new Set();
-          tracker.captures.set(enc.key, set);
-        }
-        set.add(vIdx);
-      }
-    }
-  }
-
-  private recordHoistedRef(key: string, display: string, owner: Scope, token: Token): void {
-    const tracker = this.findTracker(owner);
-    if (!tracker) return;
-
-    let insideHoisted = false;
-    for (const enc of this.enclosingHoisted) {
-      if (enc.tracker === tracker) {
-        insideHoisted = true;
-        if (enc.key !== key) {
-          let set = tracker.deps.get(enc.key);
-          if (!set) {
-            set = new Set();
-            tracker.deps.set(enc.key, set);
-          }
-          set.add(key);
-        }
-      }
-    }
-
-    if (!insideHoisted) {
-      tracker.refSites.push({ name: key, display, index: tracker.currentIndex, token });
-    }
-  }
-
-  private validateOperatorDecl(
-    ownerName: string,
-    opToken: Token,
-    params: readonly Type[],
-    inoutParams: readonly boolean[] | undefined
-  ): void {
-    const op = opToken.lexeme;
-    if (inoutParams?.some(Boolean)) {
-      throw new TypeCheckError(`Operator '${op}' cannot have 'inout' parameters.`, opToken);
-    }
-    const validArity =
-      op === "+" || op === "-"
-        ? params.length === 1 || params.length === 2
-        : op === "!" || op === "~"
-          ? params.length === 1
-          : op === "~="
-            ? params.length === 2 || params.length === 3
-            : params.length === 2;
-    if (!validArity) {
-      throw new TypeCheckError(
-        `Operator '${op}' cannot be declared with ${params.length} parameter(s).`,
-        opToken
-      );
-    }
-    const involvesOwner = params.some(
-      (p) => (p.kind === "Struct" || p.kind === "Enum") && p.name === ownerName
-    );
-    if (!involvesOwner) {
-      throw new TypeCheckError(
-        `Operator '${op}' on '${ownerName}' must have at least one parameter of type '${ownerName}'.`,
-        opToken
-      );
-    }
-  }
-
-  private validateInitOrder(tracker: InitTracker): void {
-    if (tracker.refSites.length === 0) return;
-
-    // Compute transitive max captured variable index for each hoisted symbol
-    const maxCaptured = new Map<string, number>();
-    const allKeys = new Set<string>([...tracker.captures.keys(), ...tracker.deps.keys()]);
-
-    for (const key of allKeys) {
-      const caps = tracker.captures.get(key);
-      let maxIdx = -1;
-      if (caps) {
-        for (const idx of caps) if (idx > maxIdx) maxIdx = idx;
-      }
-      maxCaptured.set(key, maxIdx);
-    }
-
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const [key, depSet] of tracker.deps) {
-        let cur = maxCaptured.get(key) ?? -1;
-        for (const dep of depSet) {
-          const depMax = maxCaptured.get(dep) ?? -1;
-          if (depMax > cur) {
-            cur = depMax;
-            changed = true;
-          }
-        }
-        maxCaptured.set(key, cur);
-      }
-    }
-
-    for (const ref of tracker.refSites) {
-      const reqIdx = maxCaptured.get(ref.name) ?? -1;
-      if (reqIdx >= ref.index) {
-        const varName = tracker.varNameByIndex.get(reqIdx) ?? "variable";
-        this.diagnostics.push(
-          new TypeCheckError(
-            `Cannot use '${ref.display}' before '${varName}' (captured by '${ref.display}') is initialized.`,
-            ref.token
-          ).toDiagnostic()
-        );
-      }
-    }
   }
 
   private checkThisFieldInInit(propToken: Token): FieldInfo {

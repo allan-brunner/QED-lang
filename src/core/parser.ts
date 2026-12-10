@@ -1,37 +1,20 @@
 import { Token, TokenType } from "./token.js";
 import { Expr, FuncParam, CatchArm, Stmt, TypeNode, AssignTarget, Visibility, TraitMethodSig, EnumVariantDecl, EnumVariantField, Pattern, FieldPattern, MatchArm, DestructTarget } from "./ast.js";
-import { tokenize } from "./lexer.js";
-import { Diagnostic, LexerError, ParseError } from "./diagnostics.js";
-
-enum Precedence {
-  LOGIC_OR = 1,
-  LOGIC_AND = 2,
-  EQUALITY = 3,
-  ORDER = 4,
-  BITWISE_OR = 5,
-  BITWISE_XOR = 6,
-  BITWISE_AND = 7,
-  SHIFT = 8,
-  ADDITIVE = 9,
-  MULTIPLICATIVE = 10,
-  UNARY = 11,
-  IMPLICIT_MUL = 12,
-  POWER = 13,
-}
-
-interface BinaryOpInfo {
-  readonly token: Token;
-  readonly tokenCount: 0 | 1 | 2;
-  readonly prec: Precedence;
-  readonly rightAssoc?: boolean;
-}
+import { Diagnostic, ParseError } from "./diagnostics.js";
+import { Precedence, BinaryOpInfo, SINGLE_OVERLOADABLE_OPS, COMPOUND_ASSIGN_SINGLE } from "./parser/precedence.js";
+import { parseStringLiteralExpr } from "./parser/strings.js";
 
 export class Parser {
   private current = 0;
   private allowLambda = true;
   private allowBraceInit = true;
+  private diagnostics: Diagnostic[] = [];
 
   constructor(private readonly tokens: readonly Token[]) { }
+
+  private recordError(err: ParseError): void {
+    this.diagnostics.push(err.toDiagnostic());
+  }
 
   // Cursor navigation helpers
   private peek(): Token {
@@ -118,30 +101,22 @@ export class Parser {
       return this.advance();
     }
 
-    switch (first.type) {
-      case TokenType.PLUS:
-      case TokenType.MINUS:
-      case TokenType.STAR:
-      case TokenType.SLASH:
-      case TokenType.DIV:
-      case TokenType.PERCENT:
-      case TokenType.STAR_STAR:
-      case TokenType.CROSS:
-      case TokenType.UNION:
-      case TokenType.INTER:
-      case TokenType.BACKSLASH:
-      case TokenType.AMP:
-      case TokenType.PIPE:
-      case TokenType.CARET:
-      case TokenType.TILDE:
-      case TokenType.BANG:
-      case TokenType.EQUAL_EQUAL:
-      case TokenType.BANG_EQUAL:
-      case TokenType.TILDE_EQUAL:
-        return this.advance();
-      default:
-        return undefined;
+    if (SINGLE_OVERLOADABLE_OPS.has(first.type)) {
+      return this.advance();
     }
+    return undefined;
+  }
+
+  private isMemberStart(): boolean {
+    return (
+      this.check(TokenType.PUBLIC) ||
+      this.check(TokenType.PRIVATE) ||
+      this.check(TokenType.STATIC) ||
+      this.check(TokenType.MUTATING) ||
+      this.check(TokenType.LET) ||
+      this.check(TokenType.CONST) ||
+      this.check(TokenType.FUNC)
+    );
   }
 
   private consume(type: TokenType, message: string): Token {
@@ -155,6 +130,11 @@ export class Parser {
       return this.advance();
     }
     throw new ParseError(message, this.peek());
+  }
+
+  private consumeOrRecover(type: TokenType, message: string): void {
+    if (this.match(type)) return;
+    this.recordError(new ParseError(message, this.peek()));
   }
 
   private isAdjacent(first: Token, second: Token): boolean {
@@ -191,7 +171,7 @@ export class Parser {
 
   public parseProgram(): { stmts: Stmt[]; diagnostics: Diagnostic[] } {
     const stmts: Stmt[] = [];
-    const diagnostics: Diagnostic[] = [];
+    this.diagnostics = [];
 
     while (!this.isAtEnd()) {
       const before = this.current;
@@ -209,19 +189,21 @@ export class Parser {
         stmts.push(stmt);
       } catch (err) {
         if (err instanceof ParseError) {
-          diagnostics.push(err.toDiagnostic());
+          this.diagnostics.push(err.toDiagnostic());
         } else {
           throw err;
         }
         this.synchronize(before);
       }
     }
-    return { stmts, diagnostics };
+    return { stmts, diagnostics: this.diagnostics };
   }
 
   private synchronize(startPos: number): void {
     if (this.current === startPos && !this.isAtEnd()) {
       this.advance();
+    } else if (!this.isAtEnd() && this.peek().line > this.previous().line) {
+      return;
     }
     while (!this.isAtEnd()) {
       if (this.previous().type === TokenType.SEMICOLON) return;
@@ -330,9 +312,19 @@ export class Parser {
     }
     const members: Stmt[] = [];
     while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
-      members.push(this.parseMemberDecl());
+      const before = this.current;
+      try {
+        members.push(this.parseMemberDecl());
+      } catch (err) {
+        if (err instanceof ParseError) {
+          this.recordError(err);
+          this.synchronizeMember(before);
+        } else {
+          throw err;
+        }
+      }
     }
-    this.consume(TokenType.RIGHT_BRACE, "Expected '}' after struct body.");
+    this.consumeOrRecover(TokenType.RIGHT_BRACE, "Expected '}' after struct body.");
     return { kind: "StructDecl", identifier, traits, members, docComment };
   }
 
@@ -348,37 +340,47 @@ export class Parser {
     this.consume(TokenType.LEFT_BRACE, "Expected '{' after trait header.");
     const methods: TraitMethodSig[] = [];
     while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
-      let leadingDoc: string | undefined;
-      let isMutating = false;
-      if (this.match(TokenType.MUTATING)) {
-        isMutating = true;
-        leadingDoc = this.previous().docComment;
+      const before = this.current;
+      try {
+        let leadingDoc: string | undefined;
+        let isMutating = false;
+        if (this.match(TokenType.MUTATING)) {
+          isMutating = true;
+          leadingDoc = this.previous().docComment;
+        }
+        const funcTok = this.consume(TokenType.FUNC, "Expected 'func' or 'mutating func' in trait body.");
+        const mDoc = leadingDoc ?? funcTok.docComment;
+        const mName = this.consume(TokenType.IDENT, "Expected method name in trait.");
+        let params: FuncParam[] = [];
+        const hasParens = this.match(TokenType.LEFT_PAREN);
+        if (hasParens && !this.match(TokenType.RIGHT_PAREN)) {
+          params = this.withLambdaAllowed(true, () =>
+            this.parseExprWhile((): FuncParam => {
+              const isInout = this.match(TokenType.INOUT);
+              const name = this.consume(TokenType.IDENT, "Expected parameter name.");
+              let typeAnnotation: TypeNode | undefined;
+              if (this.match(TokenType.COLON)) typeAnnotation = this.parseType();
+              return { name, typeAnnotation, ...(isInout ? { isInout: true } : {}) };
+            }, TokenType.COMMA)
+          );
+          this.consume(TokenType.RIGHT_PAREN, "Expected ')' after trait method parameters.");
+        }
+        let returnType: TypeNode | undefined;
+        if (this.match(TokenType.COLON)) returnType = this.parseType();
+        let throwsType: TypeNode | undefined;
+        if (this.match(TokenType.THROWS)) throwsType = this.parseType();
+        this.consume(TokenType.SEMICOLON, "Expected ';' after trait method signature.");
+        methods.push({ docComment: mDoc, identifier: mName, hasParens, isMutating, params, returnType, throwsType });
+      } catch (err) {
+        if (err instanceof ParseError) {
+          this.recordError(err);
+          this.synchronizeMember(before);
+        } else {
+          throw err;
+        }
       }
-      const funcTok = this.consume(TokenType.FUNC, "Expected 'func' or 'mutating func' in trait body.");
-      const mDoc = leadingDoc ?? funcTok.docComment;
-      const mName = this.consume(TokenType.IDENT, "Expected method name in trait.");
-      let params: FuncParam[] = [];
-      const hasParens = this.match(TokenType.LEFT_PAREN);
-      if (hasParens && !this.match(TokenType.RIGHT_PAREN)) {
-        params = this.withLambdaAllowed(true, () =>
-          this.parseExprWhile((): FuncParam => {
-            const isInout = this.match(TokenType.INOUT);
-            const name = this.consume(TokenType.IDENT, "Expected parameter name.");
-            let typeAnnotation: TypeNode | undefined;
-            if (this.match(TokenType.COLON)) typeAnnotation = this.parseType();
-            return { name, typeAnnotation, ...(isInout ? { isInout: true } : {}) };
-          }, TokenType.COMMA)
-        );
-        this.consume(TokenType.RIGHT_PAREN, "Expected ')' after trait method parameters.");
-      }
-      let returnType: TypeNode | undefined;
-      if (this.match(TokenType.COLON)) returnType = this.parseType();
-      let throwsType: TypeNode | undefined;
-      if (this.match(TokenType.THROWS)) throwsType = this.parseType();
-      this.consume(TokenType.SEMICOLON, "Expected ';' after trait method signature.");
-      methods.push({ docComment: mDoc, identifier: mName, hasParens, isMutating, params, returnType, throwsType });
     }
-    this.consume(TokenType.RIGHT_BRACE, "Expected '}' after trait body.");
+    this.consumeOrRecover(TokenType.RIGHT_BRACE, "Expected '}' after trait body.");
     return { kind: "TraitDecl", identifier, parents, methods, docComment };
   }
 
@@ -516,13 +518,15 @@ export class Parser {
       throwsType = this.parseType();
     }
 
-    let body;
+    let body: Expr;
     if (this.match(TokenType.LEFT_BRACE)) {
       body = this.parseBlock();
-    } else {
-      this.consume(TokenType.FAT_ARROW, "Expected '{' or '=>' after function declaration.");
+    } else if (this.match(TokenType.FAT_ARROW)) {
       body = this.parseExpression();
-      this.consume(TokenType.SEMICOLON, "Expected ';' after function declaration with '=>'.");
+      this.consumeOrRecover(TokenType.SEMICOLON, "Expected ';' after function declaration with '=>'.");
+    } else {
+      this.recordError(new ParseError("Expected '{' or '=>' after function declaration.", this.peek()));
+      body = { kind: "Block", statements: [], token: identifier };
     }
     return {
       kind: "FuncDecl",
@@ -641,50 +645,59 @@ export class Parser {
     const members: Stmt[] = [];
 
     while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
-      if (this.check(TokenType.IDENT)) {
-        const name = this.advance();
-        const vDoc = name.docComment;
-        const fields: EnumVariantField[] = [];
-        const hasFields = this.match(TokenType.LEFT_BRACE);
-        if (hasFields) {
-          while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
-            const fName = this.consume(TokenType.IDENT, "Expected field name in enum variant.");
-            this.consume(TokenType.COLON, "Expected ':' and type after enum variant field name.");
-            const typeAnnotation = this.parseType();
-            fields.push({ name: fName, typeAnnotation });
-            if (!this.match(TokenType.COMMA)) break;
+      const before = this.current;
+      try {
+        if (this.check(TokenType.IDENT)) {
+          const name = this.advance();
+          const vDoc = name.docComment;
+          const fields: EnumVariantField[] = [];
+          const hasFields = this.match(TokenType.LEFT_BRACE);
+          if (hasFields) {
+            while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
+              const fName = this.consume(TokenType.IDENT, "Expected field name in enum variant.");
+              this.consume(TokenType.COLON, "Expected ':' and type after enum variant field name.");
+              const typeAnnotation = this.parseType();
+              fields.push({ name: fName, typeAnnotation });
+              if (!this.match(TokenType.COMMA)) break;
+            }
+            this.consume(TokenType.RIGHT_BRACE, "Expected '}' after enum variant fields.");
+            if (fields.length === 0) {
+              throw new ParseError(
+                `Enum variant '${name.lexeme}' has empty '{}'; omit braces for a unit variant.`,
+                name
+              );
+            }
           }
-          this.consume(TokenType.RIGHT_BRACE, "Expected '}' after enum variant fields.");
-          if (fields.length === 0) {
+          variants.push({ docComment: vDoc, name, fields, hasFields });
+          if (!this.match(TokenType.COMMA) && this.check(TokenType.IDENT)) {
+            throw new ParseError("Expected ',' between enum variants.", this.peek());
+          }
+        } else {
+          const member = this.parseMemberDecl();
+          if (member.kind === "VarDecl" && !member.isStatic) {
             throw new ParseError(
-              `Enum variant '${name.lexeme}' has empty '{}'; omit braces for a unit variant.`,
-              name
+              "Enums cannot declare instance fields; put data in variants or mark the field 'static'.",
+              member.name
             );
           }
+          if (member.kind === "FuncDecl" && member.isMutating) {
+            throw new ParseError("Enum methods cannot be marked 'mutating'.", member.identifier);
+          }
+          if (member.kind === "FuncDecl" && member.identifier.lexeme === "init") {
+            throw new ParseError("Enums cannot declare 'init' constructors.", member.identifier);
+          }
+          members.push(member);
         }
-        variants.push({ docComment: vDoc, name, fields, hasFields });
-        if (!this.match(TokenType.COMMA) && this.check(TokenType.IDENT)) {
-          throw new ParseError("Expected ',' between enum variants.", this.peek());
+      } catch (err) {
+        if (err instanceof ParseError) {
+          this.recordError(err);
+          this.synchronizeMember(before);
+        } else {
+          throw err;
         }
-      } else {
-        const member = this.parseMemberDecl();
-        if (member.kind === "VarDecl" && !member.isStatic) {
-          throw new ParseError(
-            "Enums cannot declare instance fields; put data in variants or mark the field 'static'.",
-            member.name
-          );
-        }
-        if (member.kind === "FuncDecl" && member.isMutating) {
-          throw new ParseError("Enum methods cannot be marked 'mutating'.", member.identifier);
-        }
-        if (member.kind === "FuncDecl" && member.identifier.lexeme === "init") {
-          throw new ParseError("Enums cannot declare 'init' constructors.", member.identifier);
-        }
-        members.push(member);
       }
     }
-
-    this.consume(TokenType.RIGHT_BRACE, "Expected '}' after enum body.");
+    this.consumeOrRecover(TokenType.RIGHT_BRACE, "Expected '}' after enum body.");
     return { kind: "EnumDecl", identifier, traits, variants, members, docComment };
   }
 
@@ -844,10 +857,20 @@ export class Parser {
     }
 
     while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
-      addStatement(this.parseStatement());
+      const before = this.current;
+      try {
+        addStatement(this.parseStatement());
+      } catch (err) {
+        if (err instanceof ParseError) {
+          this.recordError(err);
+          this.synchronizeBlock(before);
+        } else {
+          throw err;
+        }
+      }
     }
 
-    this.consume(TokenType.RIGHT_BRACE, "Expected '}' after block.");
+    this.consumeOrRecover(TokenType.RIGHT_BRACE, "Expected '}' after block.");
 
     if (!terminated && statements.length > 0) {
       const last = statements[statements.length - 1];
@@ -875,22 +898,44 @@ export class Parser {
     return this.parseAssignment();
   }
 
+  private synchronizeBlock(startPos: number): void {
+    if (this.current === startPos && !this.isAtEnd() && !this.check(TokenType.RIGHT_BRACE)) {
+      this.advance();
+    }
+    while (!this.isAtEnd()) {
+      if (this.check(TokenType.RIGHT_BRACE)) return;
+      if (this.previous().type === TokenType.SEMICOLON) return;
+      if (this.previous().type === TokenType.RIGHT_BRACE) return;
+      if (this.isStatementStart()) return;
+      this.advance();
+    }
+  }
+
+  private synchronizeMember(startPos: number): void {
+    if (this.current === startPos && !this.isAtEnd() && !this.check(TokenType.RIGHT_BRACE)) {
+      this.advance();
+    }
+    while (!this.isAtEnd()) {
+      if (this.check(TokenType.RIGHT_BRACE)) return;
+      if (this.previous().type === TokenType.SEMICOLON) return;
+      if (this.previous().type === TokenType.RIGHT_BRACE) return;
+      if (this.isMemberStart()) return;
+      this.advance();
+    }
+  }
+
+  public parseStandaloneExpression(): Expr {
+    const expr = this.parseExpression();
+    if (!this.isAtEnd()) {
+      throw new ParseError(`Unexpected token '${this.peek().lexeme}' in string interpolation.`, this.peek());
+    }
+    return expr;
+  }
+
   private matchCompoundAssignOp(): { operator: Token; assignToken: Token } | undefined {
     const first = this.peek();
 
-    const singleMap: Partial<Record<TokenType, { type: TokenType; lexeme: string }>> = {
-      [TokenType.PLUS_EQUAL]: { type: TokenType.PLUS, lexeme: "+" },
-      [TokenType.MINUS_EQUAL]: { type: TokenType.MINUS, lexeme: "-" },
-      [TokenType.STAR_EQUAL]: { type: TokenType.STAR, lexeme: "*" },
-      [TokenType.SLASH_EQUAL]: { type: TokenType.SLASH, lexeme: "/" },
-      [TokenType.PERCENT_EQUAL]: { type: TokenType.PERCENT, lexeme: "%" },
-      [TokenType.STAR_STAR_EQUAL]: { type: TokenType.STAR_STAR, lexeme: "**" },
-      [TokenType.AMP_EQUAL]: { type: TokenType.AMP, lexeme: "&" },
-      [TokenType.PIPE_EQUAL]: { type: TokenType.PIPE, lexeme: "|" },
-      [TokenType.CARET_EQUAL]: { type: TokenType.CARET, lexeme: "^" },
-    };
-
-    const mapped = singleMap[first.type];
+    const mapped = COMPOUND_ASSIGN_SINGLE[first.type];
     if (mapped) {
       this.advance();
       return {
@@ -995,6 +1040,7 @@ export class Parser {
     if (!this.check(TokenType.LEFT_PAREN)) return undefined;
 
     const saved = this.current;
+    const savedDiagsLen = this.diagnostics.length;
     let params: FuncParam[] = [];
     let returnType: TypeNode | undefined;
     let throwsType: TypeNode | undefined;
@@ -1008,6 +1054,7 @@ export class Parser {
           const isInout = this.match(TokenType.INOUT);
           if (!this.check(TokenType.IDENT) && !this.check(TokenType.UNDERLINE)) {
             this.current = saved;
+            this.diagnostics.length = savedDiagsLen;
             return undefined;
           }
           const name = this.advance();
@@ -1024,6 +1071,7 @@ export class Parser {
 
       if (!this.match(TokenType.RIGHT_PAREN)) {
         this.current = saved;
+        this.diagnostics.length = savedDiagsLen;
         return undefined;
       }
 
@@ -1035,12 +1083,14 @@ export class Parser {
       }
       if (!this.match(TokenType.FAT_ARROW)) {
         this.current = saved;
+        this.diagnostics.length = savedDiagsLen;
         return undefined;
       }
       arrow = this.previous();
     } catch (err) {
       if (err instanceof ParseError) {
         this.current = saved;
+        this.diagnostics.length = savedDiagsLen;
         return undefined;
       }
       throw err;
@@ -1510,7 +1560,7 @@ export class Parser {
     throw new ParseError(`Expected match pattern, got '${tok.lexeme}'.`, tok);
   }
 
-  private parseMatchArm(): MatchArm {
+  private parseMatchArm(): { readonly arm: MatchArm; readonly recovered?: boolean } {
     const pattern = this.parsePattern();
     let guard: Expr | undefined;
     if (this.match(TokenType.IF)) {
@@ -1518,11 +1568,21 @@ export class Parser {
         this.withBraceInitAllowed(true, () => this.parseExpression())
       );
     }
-    this.consume(TokenType.FAT_ARROW, "Expected '=>' after pattern.");
+    if (!this.match(TokenType.FAT_ARROW)) {
+      this.recordError(new ParseError("Expected '=>' after pattern.", this.peek()));
+      return {
+        arm: {
+          pattern,
+          ...(guard ? { guard } : {}),
+          success: { kind: "NoneLit", token: pattern.token },
+        },
+        recovered: true,
+      };
+    }
     const success = this.match(TokenType.LEFT_BRACE)
       ? this.parseBlock()
       : this.parseExpression();
-    return { pattern, ...(guard ? { guard } : {}), success };
+    return { arm: { pattern, ...(guard ? { guard } : {}), success } };
   }
 
   private parseCatchArm(): CatchArm {
@@ -1580,177 +1640,6 @@ export class Parser {
     return { kind: "Try", body, catches, finallyBlock, token };
   }
 
-  private decodeStringSegment(raw: string, token: Token): string {
-    let out = "";
-    for (let i = 0; i < raw.length; i++) {
-      if (raw[i] !== "\\") {
-        out += raw[i];
-        continue;
-      }
-      i++;
-      const esc = raw[i];
-      switch (esc) {
-        case "\"": out += "\""; break;
-        case "\\": out += "\\"; break;
-        case "$": out += "$"; break;
-        case "n": out += "\n"; break;
-        case "r": out += "\r"; break;
-        case "t": out += "\t"; break;
-        case "0": out += "\0"; break;
-        case "\n": break;
-        case "\r":
-          if (raw[i + 1] === "\n") i++;
-          break;
-        default:
-          throw new ParseError(`Invalid escape sequence '\\${esc}'.`, token);
-      }
-    }
-    return out;
-  }
-
-  private parseStringLiteral(token: Token): Expr {
-    const raw = token.lexeme.slice(1, -1);
-    const parts: Expr[] = [];
-    let segStart = 0;
-    let curLine = token.line;
-    let curCol = token.column + 1;
-    let hasInterp = false;
-
-    const advancePos = (ch: string): void => {
-      if (ch === "\n") {
-        curLine++;
-        curCol = 1;
-      } else {
-        curCol++;
-      }
-    };
-
-    let i = 0;
-    while (i < raw.length) {
-      if (raw[i] === "\\") {
-        advancePos(raw[i]);
-        i++;
-        if (i < raw.length) {
-          advancePos(raw[i]);
-          i++;
-        }
-        continue;
-      }
-
-      if (raw[i] === "$" && raw[i + 1] === "{") {
-        hasInterp = true;
-        if (i > segStart) {
-          const text = this.decodeStringSegment(raw.slice(segStart, i), token);
-          if (text.length > 0) parts.push({ kind: "StringLit", value: text, token });
-        }
-
-        const openLine = curLine;
-        const openCol = curCol;
-        advancePos("$");
-        advancePos("{");
-        i += 2;
-
-        const exprStartIdx = i;
-        const exprStartLine = curLine;
-        const exprStartCol = curCol;
-
-        const scanNestedStr = (): void => {
-          while (i < raw.length) {
-            if (raw[i] === "\\") {
-              advancePos(raw[i++]);
-              if (i < raw.length) advancePos(raw[i++]);
-              continue;
-            }
-            if (raw[i] === "$" && raw[i + 1] === "{") {
-              advancePos(raw[i++]);
-              advancePos(raw[i++]);
-              scanBraces();
-              continue;
-            }
-            if (raw[i] === '"') {
-              advancePos(raw[i++]);
-              return;
-            }
-            advancePos(raw[i++]);
-          }
-        };
-
-        const scanBraces = (): boolean => {
-          let depth = 1;
-          while (i < raw.length && depth > 0) {
-            if (raw[i] === '"') {
-              advancePos(raw[i++]);
-              scanNestedStr();
-              continue;
-            }
-            if (raw[i] === "/" && raw[i + 1] === "/") {
-              while (i < raw.length && raw[i] !== "\n") advancePos(raw[i++]);
-              continue;
-            }
-            if (raw[i] === "{") depth++;
-            else if (raw[i] === "}") depth--;
-            advancePos(raw[i++]);
-          }
-          return depth === 0;
-        };
-
-        if (!scanBraces()) {
-          throw new ParseError("Unterminated '${...}' interpolation in string literal.", {
-            ...token,
-            line: openLine,
-            column: openCol,
-            lexeme: "${",
-          });
-        }
-
-        const exprSrc = raw.slice(exprStartIdx, i - 1);
-        if (exprSrc.trim().length === 0) {
-          throw new ParseError("Empty interpolation '${}' in string literal.", {
-            ...token,
-            line: openLine,
-            column: openCol,
-            lexeme: "${}",
-          });
-        }
-
-        let subTokens: Token[];
-        try {
-          subTokens = tokenize(exprSrc);
-        } catch (err) {
-          if (err instanceof LexerError) {
-            const shiftedLine = exprStartLine + err.line - 1;
-            const shiftedCol = err.line === 1 ? exprStartCol + err.column - 1 : err.column;
-            throw new ParseError(err.message, { ...token, line: shiftedLine, column: shiftedCol });
-          }
-          throw err;
-        }
-
-        const shifted = subTokens.map((t) => ({
-          ...t,
-          line: exprStartLine + t.line - 1,
-          column: t.line === 1 ? exprStartCol + t.column - 1 : t.column,
-        }));
-        parts.push(new Parser(shifted).parseExpression());
-        segStart = i;
-        continue;
-      }
-
-      advancePos(raw[i]);
-      i++;
-    }
-
-    if (!hasInterp) {
-      return { kind: "StringLit", value: this.decodeStringSegment(raw, token), token };
-    }
-
-    if (segStart < raw.length) {
-      const tail = this.decodeStringSegment(raw.slice(segStart), token);
-      if (tail.length > 0) parts.push({ kind: "StringLit", value: tail, token });
-    }
-
-    return { kind: "StringInterp", parts, token };
-  }
-
   private parsePrimary(): Expr {
     if (this.match(TokenType.INT_LIT)) {
       const token = this.previous();
@@ -1770,7 +1659,7 @@ export class Parser {
 
     if (this.match(TokenType.STRING_LIT)) {
       const token = this.previous();
-      return this.parseStringLiteral(token);
+      return parseStringLiteralExpr(token, (toks) => new Parser(toks).parseStandaloneExpression());
     }
 
     if (this.match(TokenType.TRUE) || this.match(TokenType.FALSE)) {
@@ -1886,10 +1775,32 @@ export class Parser {
       this.consume(TokenType.LEFT_BRACE, "Expected '{' for match.");
       const arms: MatchArm[] = [];
       while (!this.check(TokenType.RIGHT_BRACE) && !this.isAtEnd()) {
-        arms.push(this.parseMatchArm());
-        if (!this.match(TokenType.COMMA)) break;
+        const before = this.current;
+        try {
+          const { arm, recovered } = this.parseMatchArm();
+          arms.push(arm);
+          if (!this.match(TokenType.COMMA)) {
+            if (!this.check(TokenType.RIGHT_BRACE)) {
+              if (!recovered) {
+                this.recordError(new ParseError("Expected ',' or '}' after match arm.", this.peek()));
+              }
+            } else {
+              break;
+            }
+          }
+        } catch (err) {
+          if (err instanceof ParseError) {
+            this.recordError(err);
+            if (this.current === before && !this.isAtEnd()) this.advance();
+            while (!this.isAtEnd() && !this.check(TokenType.RIGHT_BRACE) && this.previous().type !== TokenType.COMMA) {
+              this.advance();
+            }
+          } else {
+            throw err;
+          }
+        }
       }
-      this.consume(TokenType.RIGHT_BRACE, "Expected '}' after match body.");
+      this.consumeOrRecover(TokenType.RIGHT_BRACE, "Expected '}' after match body.");
       return { kind: "Match", expr, arms, token };
     }
 

@@ -232,6 +232,60 @@ describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
     expect(instLabels).not.toContain("helper");
   });
 
+  it("provides enum/variant completions inside enum methods, survives errors, and completes inside ${...}", () => {
+    const enumCode = [
+      `enum Expr {`,
+      `  Lit { val: Double },`,
+      `  Add { left: Expr, right: Expr },`,
+      `  func eval(): Double => match this {`,
+      `    Expr.`,
+      `  };`,
+      `}`,
+    ].join("\n");
+
+    const variantComp = getCompletions(enumCode, 5, 10); // after `Expr.`
+    expect(variantComp.items.map((i) => i.label)).toEqual(expect.arrayContaining(["Lit", "Add"]));
+
+    const patComp = getCompletions(enumCode.replace("    Expr.", "    "), 5, 5);
+    expect(patComp.items.map((i) => i.label)).toEqual(expect.arrayContaining(["Expr.Lit", "Expr.Add", "Expr", "_"]));
+
+    const retTypeComp = getCompletions(
+      `enum Expr {\n  Lit { val: Double },\n  func clone(): Ex\n}`,
+      3,
+      19
+    );
+    expect(retTypeComp.items.map((i) => i.label)).toContain("Expr");
+
+    const brokenCode = [
+      `struct Vec2 { public let x: Double = 1.0; public let y: Double = 2.0; }`,
+      `func demo(v: Vec2): Double {`,
+      `  let broken = unknownFn();`,
+      `  v.`,
+      `  let later = 42;`,
+      `  return v.x;`,
+      `}`,
+    ].join("\n");
+
+    const memberComp = getCompletions(brokenCode, 4, 5); // after `v.`
+    expect(memberComp.items.map((i) => i.label)).toEqual(expect.arrayContaining(["x", "y"]));
+
+    const initCode = [
+      `struct Point {`,
+      `  public let x: Double;`,
+      `  public let y: Double;`,
+      `  func init(x: Double) {`,
+      `    this.`,
+      `  }`,
+      `}`,
+    ].join("\n");
+    const initComp = getCompletions(initCode, 5, 10);
+    expect(initComp.items.map((i) => i.label)).toEqual(expect.arrayContaining(["x", "y"]));
+
+    const interpCode = `let p = (10, "hi");\nlet msg = "first=\${p.}";`;
+    const interpComp = getCompletions(interpCode, 2, 22); // after `p.` inside `${p.}`
+    expect(interpComp.items.map((i) => i.label)).toEqual(expect.arrayContaining(["0", "1", "length"]));
+  });
+
   it("resolves hover types for pattern-bound variables, narrowed 'as' bindings, and enum fields", () => {
     const code = [
       `trait Item { func getValue: Int; }`,

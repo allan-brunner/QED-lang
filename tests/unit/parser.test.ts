@@ -884,7 +884,7 @@ describe("Parser - Syntax Error Detection", () => {
     expect(() => parseExpr("1 = 2")).toThrow(/Invalid assignment target/);
     expect(() => parseExpr("(a) = 2")).toThrow(/Invalid assignment target/);
     expect(() => parseExpr("for 123 in list {}")).toThrow(/Expected identifier, '_', or tuple/);
-    expect(() => parseExpr("match x { 1 2 }")).toThrow(/Expected '=>'/);
+    expect(parseProgram("match x { 1 2 }").diagnostics[0].message).toMatch(/Expected '=>'/);
     expect(parseProgram("let x: Map<Int> = 0;").diagnostics[0].message).toMatch(/Expected ','/);
     expect(parseProgram("let x = 5").diagnostics[0].message).toMatch(/Expected ';'/);
     expect(parseProgram("import 123;").diagnostics[0].message).toMatch(/Expected string/);
@@ -1007,7 +1007,7 @@ describe("Parser - Precedence, Control-Flow & Constructor Edge Cases", () => {
     });
     expect(() => parseExpr("if a b")).toThrow(/Expected '\{' or '=>'/);
     expect(() => parseExpr("if a => 1 else 2")).toThrow(/Expected '\{', 'if', or '=>'/);
-    expect(() => parseExpr("match x { 1 => 2 3 => 4 }")).toThrow(/Expected '\}'/);
+    expect(parseProgram("match x { 1 => 2 3 => 4 }").diagnostics[0].message).toMatch(/Expected ',' or '\}'/);
     expect(parseProgram("struct A { 123; }").diagnostics[0].message).toMatch(/Expected 'let', 'const', or 'func'/);
   });
 });
