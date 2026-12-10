@@ -156,6 +156,135 @@ function matrixRankReal(mat: Extract<QValue, { kind: "Matrix" }>, loc: SourceLoc
   return rank;
 }
 
+function matrixFrom2D(rowsData: number[][], rows: number, cols: number): QValue {
+  const data: QValue[] = new Array(rows * cols);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const v = rowsData[r][c];
+      data[r * cols + c] = V.double(Object.is(v, -0) ? 0 : v);
+    }
+  }
+  return { kind: "Matrix", rows, cols, data };
+}
+
+function luDecomposeReal(
+  mat: Extract<QValue, { kind: "Matrix" }>,
+  loc: SourceLoc
+): QValue {
+  if (mat.rows !== mat.cols) {
+    throw new RuntimeError(`lu requires a square matrix, got ${mat.rows}x${mat.cols}.`, loc, "MathError");
+  }
+  if (mat.data.some((el) => el.kind === "Complex")) {
+    throw new RuntimeError("lu currently supports real matrices only.", loc, "MathError");
+  }
+  const n = mat.rows;
+  const U = Array.from({ length: n }, (_, r) =>
+    Array.from({ length: n }, (_, c) => asNumber(mat.data[r * n + c] as NumericValue))
+  );
+  const L: number[][] = Array.from({ length: n }, (_, r) =>
+    Array.from({ length: n }, (_, c) => (r === c ? 1 : 0))
+  );
+  const P: number[][] = Array.from({ length: n }, (_, r) =>
+    Array.from({ length: n }, (_, c) => (r === c ? 1 : 0))
+  );
+
+  for (let k = 0; k < n; k++) {
+    let pivot = k;
+    for (let r = k + 1; r < n; r++) {
+      if (Math.abs(U[r][k]) > Math.abs(U[pivot][k])) pivot = r;
+    }
+    if (pivot !== k) {
+      [U[k], U[pivot]] = [U[pivot], U[k]];
+      [P[k], P[pivot]] = [P[pivot], P[k]];
+      for (let c = 0; c < k; c++) {
+        const tmp = L[k][c];
+        L[k][c] = L[pivot][c];
+        L[pivot][c] = tmp;
+      }
+    }
+    if (Math.abs(U[k][k]) <= 1e-12) continue;
+    for (let i = k + 1; i < n; i++) {
+      const factor = U[i][k] / U[k][k];
+      L[i][k] = factor;
+      U[i][k] = 0;
+      for (let j = k + 1; j < n; j++) {
+        U[i][j] -= factor * U[k][j];
+      }
+    }
+  }
+
+  return {
+    kind: "Tuple",
+    elements: [matrixFrom2D(P, n, n), matrixFrom2D(L, n, n), matrixFrom2D(U, n, n)],
+  };
+}
+
+function qrDecomposeReal(
+  mat: Extract<QValue, { kind: "Matrix" }>,
+  loc: SourceLoc
+): QValue {
+  if (mat.data.some((el) => el.kind === "Complex")) {
+    throw new RuntimeError("qr currently supports real matrices only.", loc, "MathError");
+  }
+  const m = mat.rows;
+  const n = mat.cols;
+  const k = Math.min(m, n);
+  const Rfull = Array.from({ length: m }, (_, r) =>
+    Array.from({ length: n }, (_, c) => asNumber(mat.data[r * n + c] as NumericValue))
+  );
+  const Qfull: number[][] = Array.from({ length: m }, (_, r) =>
+    Array.from({ length: m }, (_, c) => (r === c ? 1 : 0))
+  );
+
+  for (let col = 0; col < k; col++) {
+    let normSq = 0;
+    for (let i = col; i < m; i++) normSq += Rfull[i][col] * Rfull[i][col];
+    const normX = Math.sqrt(normSq);
+    if (normX === 0) continue;
+
+    const alpha = Rfull[col][col] >= 0 ? -normX : normX;
+    const v = new Array<number>(m - col);
+    v[0] = Rfull[col][col] - alpha;
+    let vNormSq = v[0] * v[0];
+    for (let i = col + 1; i < m; i++) {
+      v[i - col] = Rfull[i][col];
+      vNormSq += v[i - col] * v[i - col];
+    }
+    if (vNormSq === 0) continue;
+
+    for (let j = col; j < n; j++) {
+      let dot = 0;
+      for (let i = col; i < m; i++) dot += v[i - col] * Rfull[i][j];
+      const scale = (2 * dot) / vNormSq;
+      for (let i = col; i < m; i++) Rfull[i][j] -= scale * v[i - col];
+    }
+    Rfull[col][col] = alpha;
+    for (let i = col + 1; i < m; i++) Rfull[i][col] = 0;
+
+    for (let r = 0; r < m; r++) {
+      let dot = 0;
+      for (let i = col; i < m; i++) dot += Qfull[r][i] * v[i - col];
+      const scale = (2 * dot) / vNormSq;
+      for (let i = col; i < m; i++) Qfull[r][i] -= scale * v[i - col];
+    }
+  }
+
+  // Canonicalize R diagonal to be non-negative
+  for (let i = 0; i < k; i++) {
+    if (Rfull[i][i] < 0) {
+      for (let j = i; j < n; j++) Rfull[i][j] = -Rfull[i][j];
+      for (let r = 0; r < m; r++) Qfull[r][i] = -Qfull[r][i];
+    }
+  }
+
+  const Q = Array.from({ length: m }, (_, r) => Qfull[r].slice(0, k));
+  const R = Rfull.slice(0, k);
+  return {
+    kind: "Tuple",
+    elements: [matrixFrom2D(Q, m, k), matrixFrom2D(R, k, n)],
+  };
+}
+
 export function registerCollectionConstructors(globals: Map<string, QValue>): void {
   globals.set(
     "List",
@@ -415,6 +544,27 @@ export function loadBuiltinModule(
         return V.int(acc);
       }));
       globals.set("isPrime", native("isPrime", (args, callLoc) => V.bool(isPrimeInt(intArg(args[0], callLoc)))));
+      globals.set(
+        "divmod",
+        native("divmod", (args, callLoc) => {
+          const a = args[0];
+          const b = args[1];
+          if (!a || !b || (a.kind !== "Int" && a.kind !== "BigInt") || (b.kind !== "Int" && b.kind !== "BigInt")) {
+            throw new RuntimeError("divmod expects integer arguments.", callLoc, "ValueError");
+          }
+          if (a.kind === "BigInt" || b.kind === "BigInt") {
+            const x = asBigInt(a);
+            const y = asBigInt(b);
+            if (y === 0n) throw new RuntimeError("Division by zero.", callLoc, "MathError");
+            return { kind: "Tuple", elements: [V.bigint(x / y), V.bigint(x % y)] };
+          }
+          if (b.value === 0) throw new RuntimeError("Division by zero.", callLoc, "MathError");
+          return {
+            kind: "Tuple",
+            elements: [V.int(Math.trunc(a.value / b.value)), V.int(a.value % b.value)],
+          };
+        })
+      );
       return;
     }
 
@@ -519,6 +669,16 @@ export function loadBuiltinModule(
         const mat = args[0];
         if (!mat || mat.kind !== "Matrix") throw new RuntimeError("rank expects a Matrix argument.", callLoc, "ValueError");
         return V.int(matrixRankReal(mat, callLoc));
+      }));
+      globals.set("lu", native("lu", (args, callLoc) => {
+        const mat = args[0];
+        if (!mat || mat.kind !== "Matrix") throw new RuntimeError("lu expects a Matrix argument.", callLoc, "ValueError");
+        return luDecomposeReal(mat, callLoc);
+      }));
+      globals.set("qr", native("qr", (args, callLoc) => {
+        const mat = args[0];
+        if (!mat || mat.kind !== "Matrix") throw new RuntimeError("qr expects a Matrix argument.", callLoc, "ValueError");
+        return qrDecomposeReal(mat, callLoc);
       }));
       return;
 
@@ -666,6 +826,10 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
       return native("unwrapOr", (args) => (obj.kind === "None" ? (args[0] ? cloneValue(args[0]) : V.none) : cloneValue(obj)));
     case "toString":
       return V.str(valueToString(obj));
+  }
+
+  if (obj.kind === "Tuple" && prop === "length") {
+    return V.int(obj.elements.length);
   }
 
   // Numerics
@@ -890,6 +1054,25 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
           for (const el of obj.data) if (asBoolResult(callFn(invoke, args[0], [el], loc), loc)) n++;
           return V.int(n);
         });
+      case "enumerate":
+        return native("enumerate", () => ({
+          kind: "List",
+          elements: obj.data.map((el, i) => ({ kind: "Tuple", elements: [V.int(i), el] })),
+        }));
+      case "zip":
+        return native("zip", (args, callLoc) => {
+          const other = args[0];
+          const otherItems = other?.kind === "Vector" ? other.data : other?.kind === "List" ? other.elements : undefined;
+          if (!otherItems) {
+            throw new RuntimeError("'Vector.zip' expects a Vector or List argument.", callLoc, "ValueError");
+          }
+          const len = Math.min(obj.data.length, otherItems.length);
+          const elements: QValue[] = new Array(len);
+          for (let i = 0; i < len; i++) {
+            elements[i] = { kind: "Tuple", elements: [obj.data[i], cloneValue(otherItems[i])] };
+          }
+          return { kind: "List", elements };
+        });
     }
   }
 
@@ -1049,6 +1232,44 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
         });
       case "clear":
         return native("clear", () => { obj.elements.length = 0; return V.void; });
+      case "enumerate":
+        return native("enumerate", () => ({
+          kind: "List",
+          elements: obj.elements.map((el, i) => ({ kind: "Tuple", elements: [V.int(i), cloneValue(el)] })),
+        }));
+      case "zip":
+        return native("zip", (args, callLoc) => {
+          const other = args[0];
+          const otherItems = other?.kind === "List" ? other.elements : other?.kind === "Vector" ? other.data : undefined;
+          if (!otherItems) {
+            throw new RuntimeError("'List.zip' expects a List or Vector argument.", callLoc, "ValueError");
+          }
+          const len = Math.min(obj.elements.length, otherItems.length);
+          const elements: QValue[] = new Array(len);
+          for (let i = 0; i < len; i++) {
+            elements[i] = { kind: "Tuple", elements: [cloneValue(obj.elements[i]), cloneValue(otherItems[i])] };
+          }
+          return { kind: "List", elements };
+        });
+      case "unzip":
+        return native("unzip", (_args, callLoc) => {
+          const left: QValue[] = [];
+          const right: QValue[] = [];
+          for (const el of obj.elements) {
+            if (el.kind !== "Tuple" || el.elements.length !== 2) {
+              throw new RuntimeError("'List.unzip' requires 2-element tuple items.", callLoc, "ValueError");
+            }
+            left.push(cloneValue(el.elements[0]));
+            right.push(cloneValue(el.elements[1]));
+          }
+          return {
+            kind: "Tuple",
+            elements: [
+              { kind: "List", elements: left },
+              { kind: "List", elements: right },
+            ],
+          };
+        });
     }
   }
 
@@ -1168,6 +1389,14 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
       case "has":
         return native("has", (args) => V.bool(obj.entries.has(valueKey(args[0]))));
       case "clear": return native("clear", () => { obj.entries.clear(); return V.void; });
+      case "entries":
+        return {
+          kind: "List",
+          elements: [...obj.entries.values()].map((e) => ({
+            kind: "Tuple",
+            elements: [cloneValue(e.key), cloneValue(e.value)],
+          })),
+        };
     }
   }
 

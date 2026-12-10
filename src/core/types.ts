@@ -26,9 +26,10 @@ export type Type =
   | { readonly kind: "Function"; readonly params: readonly Type[]; readonly inoutParams?: readonly boolean[]; readonly returnType: Type; readonly throwsType?: Type; readonly hasParens?: boolean; }
   | { readonly kind: "Struct"; readonly name: string }
   | { readonly kind: "Trait"; readonly name: string }
-  | { readonly kind: "Enum"; readonly name: string };
+  | { readonly kind: "Enum"; readonly name: string }
+  | { readonly kind: "Tuple"; readonly elements: readonly Type[] };
 
-export type SubclassChecker = (sub: string, sup: string) => boolean;
+export type ConformationChecker = (sub: string, sup: string) => boolean;
 
 const NUMERIC_RANK: Partial<Record<PrimitiveName, number>> = {
   Int: 0,
@@ -47,6 +48,7 @@ export function isInteger(t: Type): boolean {
 }
 
 export function isOrdered(t: Type): boolean {
+  if (t.kind === "Tuple") return t.elements.every(isOrdered);
   return isOrderedNumeric(t) || (t.kind === "Primitive" && t.name === "String");
 }
 
@@ -65,7 +67,7 @@ function isNominal(t: Type): t is Extract<Type, { kind: "Struct" | "Trait" }> {
 export function isRepresentationSubtype(
   source: Type,
   target: Type,
-  isSubclass?: SubclassChecker
+  conformsTo?: ConformationChecker
 ): boolean {
   if (target.kind === "Any") {
     return !(source.kind === "Primitive" && source.name === "Void");
@@ -75,11 +77,11 @@ export function isRepresentationSubtype(
 
   if (target.kind === "Optional") {
     if (source.kind === "Primitive" && source.name === "None") return true;
-    return isRepresentationSubtype(source, target.inner, isSubclass);
+    return isRepresentationSubtype(source, target.inner, conformsTo);
   }
 
-  if (isNominal(source) && target.kind === "Trait" && isSubclass) {
-    return isSubclass(source.name, target.name);
+  if (isNominal(source) && target.kind === "Trait" && conformsTo) {
+    return conformsTo(source.name, target.name);
   }
 
   if (source.kind === "Function" && target.kind === "Function") {
@@ -87,8 +89,14 @@ export function isRepresentationSubtype(
       source.params.length === target.params.length &&
       source.params.every((p, i) => typeEquals(p, target.params[i])) &&
       inoutModesEqual(source.inoutParams, target.inoutParams, source.params.length) &&
-      isRepresentationSubtype(source.returnType, target.returnType, isSubclass) &&
-      isThrowsCompatible(source.throwsType, target.throwsType, isSubclass)
+      isRepresentationSubtype(source.returnType, target.returnType, conformsTo) &&
+      isThrowsCompatible(source.throwsType, target.throwsType, conformsTo)
+    );
+  }
+  if (source.kind === "Tuple" && target.kind === "Tuple") {
+    return (
+      source.elements.length === target.elements.length &&
+      source.elements.every((el, i) => isRepresentationSubtype(el, target.elements[i], conformsTo))
     );
   }
 
@@ -171,6 +179,7 @@ export function typeToString(t: Type): string {
       const th = t.throwsType ? ` throws ${typeToString(t.throwsType)}` : "";
       return `(${ps}) -> ${typeToString(t.returnType)}${th}`;
     }
+    case "Tuple": return `(${t.elements.map(typeToString).join(", ")})`;
   }
 }
 
@@ -206,6 +215,12 @@ export function typeEquals(a: Type, b: Type): boolean {
         throwsEq
       );
     }
+    case "Tuple":
+      return (
+        b.kind === "Tuple" &&
+        a.elements.length === b.elements.length &&
+        a.elements.every((el, i) => typeEquals(el, b.elements[i]))
+      );
   }
 }
 
@@ -235,7 +250,7 @@ export function promoteInteger(a: Type, b: Type): Type | undefined {
   return promoteNumeric(a, b);
 }
 
-export function isAssignable(source: Type, target: Type, isSubclass?: SubclassChecker): boolean {
+export function isAssignable(source: Type, target: Type, conformsTo?: ConformationChecker): boolean {
   if (target.kind === "Any") {
     return !(source.kind === "Primitive" && source.name === "Void");
   }
@@ -244,11 +259,11 @@ export function isAssignable(source: Type, target: Type, isSubclass?: SubclassCh
 
   if (target.kind === "Optional") {
     if (source.kind === "Primitive" && source.name === "None") return true;
-    return isAssignable(source, target.inner, isSubclass);
+    return isAssignable(source, target.inner, conformsTo);
   }
 
-  if (isNominal(source) && target.kind === "Trait" && isSubclass) {
-    return isSubclass(source.name, target.name);
+  if (isNominal(source) && target.kind === "Trait" && conformsTo) {
+    return conformsTo(source.name, target.name);
   }
 
   if (source.kind === "Primitive" && target.kind === "Primitive") {
@@ -260,10 +275,10 @@ export function isAssignable(source: Type, target: Type, isSubclass?: SubclassCh
   }
 
   if (source.kind === "Vector" && target.kind === "Vector") {
-    return isAssignable(source.element, target.element, isSubclass);
+    return isAssignable(source.element, target.element, conformsTo);
   }
   if (source.kind === "Matrix" && target.kind === "Matrix") {
-    return isAssignable(source.element, target.element, isSubclass);
+    return isAssignable(source.element, target.element, conformsTo);
   }
 
   if (source.kind === "Function" && target.kind === "Function") {
@@ -271,8 +286,15 @@ export function isAssignable(source: Type, target: Type, isSubclass?: SubclassCh
       source.params.length === target.params.length &&
       source.params.every((p, i) => typeEquals(p, target.params[i])) &&
       inoutModesEqual(source.inoutParams, target.inoutParams, source.params.length) &&
-      isRepresentationSubtype(source.returnType, target.returnType, isSubclass) &&
-      isThrowsCompatible(source.throwsType, target.throwsType, isSubclass)
+      isRepresentationSubtype(source.returnType, target.returnType, conformsTo) &&
+      isThrowsCompatible(source.throwsType, target.throwsType, conformsTo)
+    );
+  }
+
+  if (source.kind === "Tuple" && target.kind === "Tuple") {
+    return (
+      source.elements.length === target.elements.length &&
+      source.elements.every((el, i) => isRepresentationSubtype(el, target.elements[i], conformsTo))
     );
   }
 
@@ -282,13 +304,13 @@ export function isAssignable(source: Type, target: Type, isSubclass?: SubclassCh
 export function isThrowsCompatible(
   source?: Type,
   target?: Type,
-  isSubclass?: SubclassChecker
+  conformsTo?: ConformationChecker
 ): boolean {
   if (!source) return true;
   if (!target) return false;
   if (typeEquals(source, target)) return true;
-  if (isNominal(source) && target.kind === "Trait" && isSubclass) {
-    return isSubclass(source.name, target.name);
+  if (isNominal(source) && target.kind === "Trait" && conformsTo) {
+    return conformsTo(source.name, target.name);
   }
   return false;
 }
@@ -300,7 +322,7 @@ export function unwrapOptional(t?: Type): Type | undefined {
 /**
  * Finds the narrowest shared type for two expressions, or `undefined` if incompatible.
  */
-export function commonType(a: Type, b: Type, isSubclass?: SubclassChecker, commonAncestor?: CommonAncestorFinder): Type | undefined {
+export function commonType(a: Type, b: Type, conformsTo?: ConformationChecker, commonAncestor?: CommonAncestorFinder): Type | undefined {
   if (typeEquals(a, b)) return a;
   if (a.kind === "Primitive" && a.name === "Never") return b;
   if (b.kind === "Primitive" && b.name === "Never") return a;
@@ -311,7 +333,7 @@ export function commonType(a: Type, b: Type, isSubclass?: SubclassChecker, commo
   if (a.kind === "Optional" || b.kind === "Optional") {
     const innerA = a.kind === "Optional" ? a.inner : a;
     const innerB = b.kind === "Optional" ? b.inner : b;
-    const merged = commonType(innerA, innerB, isSubclass);
+    const merged = commonType(innerA, innerB, conformsTo);
     return merged ? optionalOf(merged) : undefined;
   }
 
@@ -326,9 +348,20 @@ export function commonType(a: Type, b: Type, isSubclass?: SubclassChecker, commo
     const elem = promoteNumeric(a.element, b.element);
     return elem ? { kind: "Matrix", element: elem } : undefined;
   }
+  if (a.kind === "Tuple" && b.kind === "Tuple" && a.elements.length === b.elements.length) {
+    const merged: Type[] = [];
+    for (let i = 0; i < a.elements.length; i++) {
+      const m = commonType(a.elements[i], b.elements[i], conformsTo, commonAncestor);
+      if (!m || !isRepresentationSubtype(a.elements[i], m, conformsTo) || !isRepresentationSubtype(b.elements[i], m, conformsTo)) {
+        return undefined;
+      }
+      merged.push(m);
+    }
+    return { kind: "Tuple", elements: merged };
+  }
 
-  if (isAssignable(a, b, isSubclass)) return b;
-  if (isAssignable(b, a, isSubclass)) return a;
+  if (isAssignable(a, b, conformsTo)) return b;
+  if (isAssignable(b, a, conformsTo)) return a;
   if (isNominal(a) && isNominal(b) && commonAncestor) {
     const anc = commonAncestor(a.name, b.name);
     if (anc) return { kind: "Trait", name: anc };

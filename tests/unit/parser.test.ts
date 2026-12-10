@@ -883,7 +883,7 @@ describe("Parser - Syntax Error Detection", () => {
     expect(() => parseExpr("a ? b")).toThrow(/Expected ':'/);
     expect(() => parseExpr("1 = 2")).toThrow(/Invalid assignment target/);
     expect(() => parseExpr("(a) = 2")).toThrow(/Invalid assignment target/);
-    expect(() => parseExpr("for 123 in list {}")).toThrow(/Expected identifier or '_'/);
+    expect(() => parseExpr("for 123 in list {}")).toThrow(/Expected identifier, '_', or tuple/);
     expect(() => parseExpr("match x { 1 2 }")).toThrow(/Expected '=>'/);
     expect(parseProgram("let x: Map<Int> = 0;").diagnostics[0].message).toMatch(/Expected ','/);
     expect(parseProgram("let x = 5").diagnostics[0].message).toMatch(/Expected ';'/);

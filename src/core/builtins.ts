@@ -64,7 +64,7 @@ function defineModule(
 export const BUILTIN_MODULE_DOCS: ReadonlyMap<string, string> = new Map([
   ["io", "Standard console I/O and file access (`print`, `println`, `input`, `readFile`, `readLines`, `writeFile`, `appendFile`, `fileExists`)."],
   ["math", "Mathematical constants (`π`, `e`, `τ`), trig/hyperbolic, logs, rounding, and combinatorics."],
-  ["linalg", "Linear algebra constructors, decompositions, and solvers (`identity`, `zeros`, `ones`, `zeroVec`, `linspace`, `diag`, `outer`, `rank`, `solve`)."],
+  ["linalg", "Linear algebra constructors, decompositions, and solvers (`identity`, `zeros`, `ones`, `zeroVec`, `linspace`, `diag`, `outer`, `rank`, `solve`, `lg`, `qr`)."],
   ["stats", "Descriptive statistics on numeric vectors (`mean`, `median`, `variance`, `sampleVariance`, `stddev`, `quantile`, `cov`, `corr`)."],
   ["random", "Seedable PRNG and distributions (`seed`, `rand`, `randRange`, `randInt`, `randNormal`, `randVec`)."],
   ["analysis", "Numerical calculus, root finding & system solvers (`deriv`, `nthDeriv`, `diff`, `integrate`, `findZero`, `newton`, `grad`, `jacobian`, `hessian`, `solveSystem`, `leastSquares`)."],
@@ -138,6 +138,20 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
         comb: constSym(fn([Types.Int, Types.Int], Types.Int, MathErrorType), "Binomial coefficient `C(n, k)` (throws `MathError` if `n < 0` or `k < 0`)."),
         perm: constSym(fn([Types.Int, Types.Int], Types.Int, MathErrorType), "Number of `k`-permutations `P(n, k)` (throws `MathError` if `n < 0` or `k < 0`)."),
         isPrime: constSym(fn([Types.Int], Types.Boolean), "Returns `true` if `n` is a prime integer."),
+        divmod: overloadedSym("divmod", [
+          {
+            params: [Types.Int, Types.Int],
+            returnType: { kind: "Tuple", elements: [Types.Int, Types.Int] },
+            throwsType: MathErrorType,
+            doc: "Returns `(a div b, a % b)` as an `(Int, Int)` tuple (throws `MathError` if `b == 0`).",
+          },
+          {
+            params: [Types.BigInt, Types.BigInt],
+            returnType: { kind: "Tuple", elements: [Types.BigInt, Types.BigInt] },
+            throwsType: MathErrorType,
+            doc: "Returns `(a div b, a % b)` as a `(BigInt, BigInt)` tuple (throws `MathError` if `b == 0`).",
+          },
+        ]),
       }),
     ],
     [
@@ -174,6 +188,35 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
         rank: constSym(
           fn([{ kind: "Matrix", element: Types.Double }], Types.Int),
           "Computes the numerical rank of real matrix `A`."
+        ),
+        lu: constSym(
+          fn(
+            [{ kind: "Matrix", element: Types.Double }],
+            {
+              kind: "Tuple",
+              elements: [
+                { kind: "Matrix", element: Types.Double },
+                { kind: "Matrix", element: Types.Double },
+                { kind: "Matrix", element: Types.Double },
+              ],
+            },
+            MathErrorType
+          ),
+          "Partial-pivoting LU decomposition of a square real matrix `A`, returning `(P, L, U)` with `P * A ~= L * U`."
+        ),
+        qr: constSym(
+          fn(
+            [{ kind: "Matrix", element: Types.Double }],
+            {
+              kind: "Tuple",
+              elements: [
+                { kind: "Matrix", element: Types.Double },
+                { kind: "Matrix", element: Types.Double },
+              ],
+            },
+            MathErrorType
+          ),
+          "Reduced Householder QR decomposition of a real matrix `A`, returning `(Q, R)` with `Q * R ~= A` and `Q.T * Q ~= I`."
         ),
       }),
     ],
@@ -425,6 +468,8 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
         ]
         : []),
       { name: "count", type: fn([fn([objType.element], Types.Boolean)], Types.Int), doc: "Counts how many elements satisfy `pred`." },
+      { name: "enumerate", type: fn([], { kind: "List", element: { kind: "Tuple", elements: [Types.Int, objType.element] } }), doc: "Returns a `List<(Int, T)>` of `(index, value)` pairs." },
+      { name: "zip", type: fn([Types.Any], { kind: "List", element: { kind: "Tuple", elements: [objType.element, Types.Any] } }), doc: "Pairs elements of this vector with another `Vector` or `List` up to the shorter length." },
     );
   } else if (objType.kind === "Matrix") {
     const isComplex = objType.element.kind === "Primitive" && objType.element.name === "Complex";
@@ -470,6 +515,21 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
         ? [{ name: "sorted", type: fn([], objType), doc: "Returns a new list sorted in ascending order." }]
         : []),
       { name: "sortedBy", type: fn([fn([objType.element, objType.element], Types.Boolean)], objType), doc: "Returns a new list sorted using comparator `before(a, b)`." },
+      { name: "enumerate", type: fn([], { kind: "List", element: { kind: "Tuple", elements: [Types.Int, objType.element] } }), doc: "Returns a `List<(Int, T)>` of `(index, value)` pairs." },
+      { name: "zip", type: fn([Types.Any], { kind: "List", element: { kind: "Tuple", elements: [objType.element, Types.Any] } }), doc: "Pairs elements of this list with another `List` or `Vector` up to the shorter length." },
+      ...(objType.element.kind === "Tuple" && objType.element.elements.length === 2
+        ? [{
+          name: "unzip",
+          type: fn([], {
+            kind: "Tuple",
+            elements: [
+              { kind: "List", element: objType.element.elements[0] },
+              { kind: "List", element: objType.element.elements[1] },
+            ],
+          }),
+          doc: "Splits a `List<(A, B)>` into a `(List<A>, List<B>)` tuple.",
+        }]
+        : []),
     );
   } else if (objType.kind === "Set") {
     members.push(
@@ -520,7 +580,13 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "set", type: fn([objType.key, objType.value], Types.Void), doc: "Inserts or updates the value for `key`.", mutating: true },
       { name: "has", type: fn([objType.key], Types.Boolean), doc: "True if `key` exists in the map." },
       { name: "clear", type: fn([], Types.Void), doc: "Removes all elements from the set.", mutating: true },
+      { name: "entries", type: { kind: "List", element: { kind: "Tuple", elements: [objType.key, objType.value] } }, doc: "List of `(key, value)` pairs in insertion order." },
     );
+  } else if (objType.kind === "Tuple") {
+    objType.elements.forEach((el, i) => {
+      members.push({ name: String(i), type: el, doc: `Element ${i} of this tuple.` });
+    });
+    members.push({ name: "length", type: Types.Int, doc: "Number of elements in the tuple." });
   }
 
   if (!(objType.kind === "Primitive" && (objType.name === "Void" || objType.name === "Never"))) {

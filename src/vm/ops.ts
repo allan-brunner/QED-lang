@@ -212,6 +212,8 @@ export function cloneValue(v: QValue): QValue {
       for (const [k, val] of v.fields) fields.set(k, cloneValue(val));
       return { kind: "EnumValue", enumType: v.enumType, variant: v.variant, fields };
     }
+    case "Tuple":
+      return { kind: "Tuple", elements: v.elements.map(cloneValue) };
     default:
       return v;
   }
@@ -296,8 +298,10 @@ export function valueToString(v: QValue, seen = new Set<QValue>()): string {
       seen.delete(v);
       return fields.length > 0 ? `${v.struct.name} { ${fields} }` : `${v.struct.name} {}`;
     }
+    case "Tuple":
+      return `(${v.elements.map((x) => valueToString(x, seen)).join(", ")})`;
     default:
-      return `<${v.kind}>`;
+      return `< ${v.kind}> `;
   }
 }
 
@@ -306,39 +310,40 @@ export function valueKey(v: QValue): string {
     case "Int":
     case "Float":
     case "Double":
-      return `N:${Object.is(v.value, -0) ? 0 : v.value}`;
+      return `N:${Object.is(v.value, -0) ? 0 : v.value} `;
     case "BigInt":
-      return `N:${v.value.toString()}`;
+      return `N:${v.value.toString()} `;
     case "Complex":
       return v.im === 0
-        ? `N:${Object.is(v.re, -0) ? 0 : v.re}`
-        : `C:${v.re},${v.im}`;
+        ? `N:${Object.is(v.re, -0) ? 0 : v.re} `
+        : `C:${v.re},${v.im} `;
     case "String":
-      return `S:${v.value}`;
+      return `S:${v.value} `;
     case "Boolean":
-      return `B:${v.value}`;
+      return `B:${v.value} `;
     case "None":
       return "None";
+    case "Tuple": return `T(${v.elements.map(valueKey).join(",")})`;
     case "Vector":
-      return `V:[${v.data.map(valueKey).join(",")}]`;
+      return `V: [${v.data.map(valueKey).join(",")}]`;
     case "List":
-      return `L:[${v.elements.map(valueKey).join(",")}]`;
+      return `L: [${v.elements.map(valueKey).join(",")}]`;
     case "Instance": {
       const entries = [...v.fields.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, val]) => `${k}=${valueKey(val)}`)
+        .map(([k, val]) => `${k}=${valueKey(val)} `)
         .join(",");
-      return `I:${v.struct.name}{${entries}}`;
+      return `I:${v.struct.name} {${entries} } `;
     }
     case "EnumValue": {
       const entries = [...v.fields.entries()]
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, val]) => `${k}=${valueKey(val)}`)
+        .map(([k, val]) => `${k}=${valueKey(val)} `)
         .join(",");
-      return `E:${v.enumType.name}.${v.variant}{${entries}}`;
+      return `E:${v.enumType.name}.${v.variant} {${entries} } `;
     }
     default:
-      return `${v.kind}:${valueToString(v)}`;
+      return `${v.kind}:${valueToString(v)} `;
   }
 }
 
@@ -361,6 +366,12 @@ export function valuesEqual(a: QValue, b: QValue): boolean {
       return a.value === (b as typeof a).value;
     case "Void":
       return true;
+    case "Tuple":
+      return (
+        b.kind === "Tuple" &&
+        a.elements.length === b.elements.length &&
+        a.elements.every((el, i) => valuesEqual(el, b.elements[i]))
+      );
     case "Vector": {
       const bv = b as typeof a;
       return a.data.length === bv.data.length && a.data.every((x, i) => valuesEqual(x, bv.data[i]));
@@ -434,6 +445,13 @@ export function compareOrdered(a: QValue, b: QValue, loc: SourceLoc): number {
     const x = asNumber(a);
     const y = asNumber(b);
     return x < y ? -1 : x > y ? 1 : 0;
+  }
+  if (a.kind === "Tuple" && b.kind === "Tuple" && a.elements.length === b.elements.length) {
+    for (let i = 0; i < a.elements.length; i++) {
+      const cmp = compareOrdered(a.elements[i], b.elements[i], loc);
+      if (cmp !== 0) return cmp;
+    }
+    return 0;
   }
   throw new RuntimeError(`Cannot order '${a.kind}' and '${b.kind}'.`, loc);
 }
@@ -988,7 +1006,7 @@ export function execBinary(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): QV
   if ((op === OpCode.ADD || op === OpCode.SUB) && a.kind === "Matrix" && b.kind === "Matrix") {
     if (a.rows !== b.rows || a.cols !== b.cols) {
       throw new RuntimeError(
-        `Matrix dimension mismatch: (${a.rows}x${a.cols}) vs (${b.rows}x${b.cols}).`,
+        `Matrix dimension mismatch: (${a.rows}x${a.cols}) vs(${b.rows}x${b.cols}).`,
         loc, "MathError"
       );
     }

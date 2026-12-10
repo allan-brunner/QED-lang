@@ -89,6 +89,7 @@ export enum OpCode {
   BUILD_MAP,          // [u16 pairCount]       pop 2*pairCount -> push Map
   BUILD_VEC,          // [u16 count]           pop count items -> push Vector
   BUILD_MAT,          // [u16 rows, u16 cols]  pop rows*cols   -> push Matrix
+  BUILD_TUPLE,        // [u16 count]           pop count elements -> push Tuple
   INDEX_GET,          // [u8 idxCount]         pop idxs..., obj -> push slot
   INDEX_SET,          // [u8 idxCount]         pop val, idxs..., obj -> push val
   SLICE,              // [u8 flags]            bit0=hasStart, bit1=hasEnd -> push slice
@@ -201,6 +202,7 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.BUILD_MAP]: { name: "BUILD_MAP", operands: "u16" },
   [OpCode.BUILD_VEC]: { name: "BUILD_VEC", operands: "u16" },
   [OpCode.BUILD_MAT]: { name: "BUILD_MAT", operands: "u16_u16" },
+  [OpCode.BUILD_TUPLE]: { name: "BUILD_TUPLE", operands: "u16" },
   [OpCode.INDEX_GET]: { name: "INDEX_GET", operands: "u8" },
   [OpCode.INDEX_SET]: { name: "INDEX_SET", operands: "u8" },
   [OpCode.SLICE]: { name: "SLICE", operands: "u8" },

@@ -258,45 +258,110 @@ function readIdentifier(state: LexerState): LexerState {
 }
 
 function readString(state: LexerState): LexerState {
+  const src = state.source;
   let i = state.index + 1;
   let line = state.line;
   let col = state.col + 1;
 
-  while (i < state.source.length && state.source[i] !== "\"") {
-    if (state.source[i] === "\\") {
-      const next = state.source[i + 1];
-      if (next === undefined) {
-        break;
-      }
-      if (next === "\n") {
-        line++;
-        col = 1;
-        i += 2;
-      } else if (next === "\r" && state.source[i + 2] === "\n") {
-        line++;
-        col = 1;
-        i += 3;
-      } else {
-        i += 2;
-        col += 2;
-      }
-      continue;
-    }
-
-    if (state.source[i] === "\n") {
+  const step = (): void => {
+    if (src[i] === "\n") {
       line++;
       col = 1;
     } else {
       col++;
     }
     i++;
+  };
+
+  const scanInterp = (): void => {
+    let depth = 1;
+    while (i < src.length && depth > 0) {
+      if (src[i] === "\"") {
+        step();
+        scanBody();
+        continue;
+      }
+      if (src[i] === "/" && src[i + 1] === "/") {
+        while (i < src.length && src[i] !== "\n") step();
+        continue;
+      }
+      if (src[i] === "/" && src[i + 1] === "*") {
+        step();
+        step();
+        let commentDepth = 1;
+        while (i < src.length && commentDepth > 0) {
+          if (src[i] === "/" && src[i + 1] === "*") {
+            commentDepth++;
+            step();
+            step();
+          } else if (src[i] === "*" && src[i + 1] === "/") {
+            commentDepth--;
+            step();
+            step();
+          } else {
+            step();
+          }
+        }
+        continue;
+      }
+      if (src[i] === "{") depth++;
+      else if (src[i] === "}") depth--;
+      step();
+    }
+  };
+
+  const scanBody = (): void => {
+    while (i < src.length && src[i] !== "\"") {
+      if (src[i] === "\\") {
+        step();
+        if (i >= src.length) break;
+        if (src[i] === "\r" && src[i + 1] === "\n") {
+          i += 2;
+          line++;
+          col = 1;
+        } else {
+          step();
+        }
+        continue;
+      }
+      if (src[i] === "$" && src[i + 1] === "{") {
+        step();
+        step();
+        scanInterp();
+        continue;
+      }
+      step();
+    }
+    if (src[i] === "\"") step();
+  };
+
+  while (i < src.length && src[i] !== "\"") {
+    if (src[i] === "\\") {
+      step();
+      if (i >= src.length) break;
+      if (src[i] === "\r" && src[i + 1] === "\n") {
+        i += 2;
+        line++;
+        col = 1;
+      } else {
+        step();
+      }
+      continue;
+    }
+    if (src[i] === "$" && src[i + 1] === "{") {
+      step();
+      step();
+      scanInterp();
+      continue;
+    }
+    step();
   }
 
-  if (state.source[i] !== "\"") {
+  if (src[i] !== "\"") {
     throw new LexerError(`Unclosed string starting at ${state.line}:${state.col}`, state.line, state.col);
   }
 
-  const lexeme = state.source.slice(state.index, i + 1);
+  const lexeme = src.slice(state.index, i + 1);
   const emitted = emit(state, TokenType.STRING_LIT, lexeme);
   return { ...emitted, index: i + 1, line, col: col + 1 };
 }

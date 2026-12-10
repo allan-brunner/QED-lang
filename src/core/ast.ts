@@ -3,7 +3,11 @@ import { Token } from "./token.js";
 export type TypeNode =
   | { readonly kind: "NamedType"; readonly name: Token; readonly typeParams?: readonly TypeNode[]; readonly optional: boolean }
   | { readonly kind: "FuncType"; readonly params: readonly TypeNode[]; readonly inoutParams?: readonly boolean[]; readonly returnType: TypeNode; readonly throwsType?: TypeNode; readonly optional: boolean }
-  ;
+  | {
+    readonly kind: "TupleType";
+    readonly elements: readonly TypeNode[];
+    readonly optional: boolean;
+  };
 
 export interface FuncParam {
   readonly name: Token;
@@ -52,7 +56,8 @@ export type Pattern =
     readonly kind: "OrPat";
     readonly patterns: readonly Pattern[];
     readonly token: Token;
-  };
+  }
+  | { readonly kind: "TuplePat"; readonly elements: readonly Pattern[]; readonly token: Token };
 
 export interface MatchArm {
   readonly pattern: Pattern;
@@ -83,6 +88,14 @@ export interface EnumVariantDecl {
 }
 
 export type AssignTarget = Extract<Expr, { kind: "Identifier" | "MemberAccess" | "Index" }>;
+export type DestructTarget =
+  | { readonly kind: "DestructIdent"; readonly name: Token }
+  | { readonly kind: "DestructWildcard"; readonly token: Token }
+  | {
+    readonly kind: "DestructTuple";
+    readonly elements: readonly DestructTarget[];
+    readonly token: Token;
+  };
 export type Visibility = "public" | "private";
 
 export type Stmt =
@@ -123,6 +136,14 @@ export type Stmt =
     readonly throwsType?: TypeNode;
     readonly body: Expr;
   }
+  | {
+    readonly kind: "DestructDecl";
+    readonly isConst: boolean;
+    readonly target: DestructTarget;
+    readonly typeAnnotation?: TypeNode;
+    readonly initializer: Expr;
+    readonly token: Token;
+  }
   | { readonly kind: "ThrowStmt"; readonly value: Expr; readonly token: Token }
   | { readonly kind: "ContinueStmt"; readonly token: Token }
   | { readonly kind: "BreakStmt"; readonly returned?: Expr; readonly token: Token }
@@ -147,12 +168,14 @@ export type Expr =
   | { readonly kind: "FloatLit"; readonly value: number; readonly token: Token }
   | { readonly kind: "ComplexLit"; readonly real: number; readonly imaginary: number; readonly token: Token }
   | { readonly kind: "StringLit"; readonly value: string; readonly token: Token }
+  | { readonly kind: "StringInterp"; readonly parts: readonly Expr[]; readonly token: Token }
   | { readonly kind: "BooleanLit"; readonly value: boolean; readonly token: Token }
   | { readonly kind: "NoneLit"; readonly token: Token }
   | { readonly kind: "Identifier"; readonly name: string; readonly token: Token }
   | { readonly kind: "Wildcard"; readonly token: Token }
   | { readonly kind: "ThisExpr"; readonly token: Token }
   | { readonly kind: "Grouping"; readonly expr: Expr }
+  | { readonly kind: "TupleLit"; readonly elements: readonly Expr[]; readonly token: Token }
   | { readonly kind: "ListLit"; readonly elements: readonly Expr[]; readonly token: Token }
   | { readonly kind: "ListDynamicLit"; readonly start: Expr; readonly end: Expr; readonly inclusive: boolean; readonly step?: Expr; readonly token: Token }
   | { readonly kind: "VectorLit"; readonly elements: readonly Expr[]; readonly token: Token }
@@ -202,7 +225,7 @@ export type Expr =
   | { readonly kind: "Block"; readonly statements: readonly Stmt[]; readonly returnExpr?: Expr; readonly unreachable?: readonly Stmt[]; readonly token: Token }
   | { readonly kind: "If"; readonly condition: Expr; readonly success: Expr; readonly fail?: Expr; readonly token: Token }
   | { readonly kind: "While"; readonly condition: Expr; readonly block: Expr; readonly token: Token }
-  | { readonly kind: "For"; readonly identifier: Token; readonly expr: Expr; readonly block: Expr; readonly token: Token }
+  | { readonly kind: "For"; readonly identifier: Token; readonly destruct?: DestructTarget; readonly expr: Expr; readonly block: Expr; readonly token: Token }
   | {
     readonly kind: "Match";
     readonly expr: Expr;

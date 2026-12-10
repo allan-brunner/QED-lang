@@ -415,6 +415,14 @@ export class VM {
             });
             break;
           }
+          case OpCode.BUILD_TUPLE: {
+            const count = readU16();
+            const elements: QValue[] = new Array(count);
+            for (let i = count - 1; i >= 0; i--) elements[i] = cloneValue(this.pop(loc));
+            this.stack.push({ kind: "Tuple", elements });
+            break;
+          }
+
           case OpCode.INDEX_GET: {
             const idxCount = readU8();
             const indexes = this.popMany(idxCount, loc);
@@ -690,6 +698,18 @@ export class VM {
                 break;
               }
             }
+            if (obj.kind === "Tuple" && /^\d+$/.test(prop)) {
+              const idx = Number(prop);
+              if (idx < 0 || idx >= obj.elements.length) {
+                throw new RuntimeError(
+                  `Tuple index '.${prop}' out of bounds (length ${obj.elements.length}).`,
+                  loc,
+                  "BoundsError"
+                );
+              }
+              this.stack.push(obj.elements[idx]);
+              break;
+            }
             this.stack.push(getBuiltinProp(obj, prop, loc, this.invokeBound));
             break;
           }
@@ -706,6 +726,20 @@ export class VM {
             if (obj.kind === "Enum") {
               obj.enumType.staticFields.set(prop, val);
               this.stack.push(cloneValue(val));
+              break;
+            }
+            if (obj.kind === "Tuple" && /^\d+$/.test(prop)) {
+              const idx = Number(prop);
+              if (idx < 0 || idx >= obj.elements.length) {
+                throw new RuntimeError(
+                  `Tuple index '.${prop}' out of bounds (length ${obj.elements.length}).`,
+                  loc,
+                  "BoundsError"
+                );
+              }
+              const copy = cloneValue(val);
+              obj.elements[idx] = copy;
+              this.stack.push(cloneValue(copy));
               break;
             }
             if (obj.kind !== "Instance") {
