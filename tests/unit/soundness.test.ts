@@ -213,4 +213,59 @@ describe("QED Type Soundness", () => {
     box.xs.push(2);
   `).ok).toBe(true);
   });
+
+  it("enforces throws on partial built-in properties while statically proving safe math expressions", () => {
+    // Provably safe: no `throws` needed
+    expect(analyze(`
+    import "linalg";
+    func norm2d(x: Double, y: Double): Double => (x ** 2 + y ** 2).sqrt;
+    func absRoot(x: Double): Double => x.abs.sqrt;
+    func id3(): Matrix<Double> => identity(3);
+    func fixedDet(): Int => <1, 2; 3, 4>.det;
+    func fixedMean(): Double => <1.0, 2.0, 3.0>.mean;
+    func complexRoot(z: Complex): Complex => z.sqrt;
+  `).diagnostics).toEqual([]);
+
+    // Genuinely partial: must declare `throws` or catch
+    expect(analyze(`func badSqrt(x: Double): Double => x.sqrt;`).ok).toBe(false);
+    expect(analyze(`func badComplexPow(z: Complex): Complex => (z ** 2).re.sqrt;`).ok).toBe(false);
+    expect(analyze(`func badInv(M: Matrix<Double>): Matrix<Double> => M.inv;`).ok).toBe(false);
+    expect(analyze(`func badDet(M: Matrix<Double>): Double => M.det;`).ok).toBe(false);
+    expect(analyze(`func badUnit(v: Vector<Double>): Vector<Double> => v.unit;`).ok).toBe(false);
+    expect(analyze(`func badParse(s: String): Int => s.toInt;`).ok).toBe(false);
+    expect(analyze(`import "linalg"; func badId(n: Int): Matrix<Double> => identity(n);`).ok).toBe(false);
+
+    // Declaring `throws` or catching satisfies the checker
+    expect(analyze(`
+    func safeSqrt(x: Double): Double throws MathError => x.sqrt;
+    func safeParse(s: String): Int => try { s.toInt } catch { _: ValueError => 0 };
+  `).diagnostics).toEqual([]);
+  });
+
+  it("checks 32-bit Int overflow, Int ** negative Int, symmetric round, exact Bareiss det, and scaled inv", () => {
+    const vm = runQED(`
+    import "math";
+
+    let rPos = round(2.5);
+    let rNeg = round(-2.5);
+
+    let bigM: Matrix<BigInt> = <1000000000, 1; 2, 1000000000>;
+    let exactDet = bigM.det; // 10^18 - 2 (would lose precision in Double!)
+
+    let tiny = <1e-14, 0.0; 0.0, 1e-14>;
+    let tinyInvOk = (tiny * tiny.inv) ~= <1.0, 0.0; 0.0, 1.0>;
+
+    let negExpCaught = try { 2 ** -1; false } catch { _: MathError => true };
+    let overflowCaught = try { 2147483647 + 1; false } catch { _: MathError => true };
+    let factCaught = try { 13!; false } catch { _: MathError => true };
+  `);
+
+    expect(vm.getGlobal("rPos")).toEqual({ kind: "Int", value: 3 });
+    expect(vm.getGlobal("rNeg")).toEqual({ kind: "Int", value: -3 });
+    expect(vm.getGlobal("exactDet")).toEqual({ kind: "BigInt", value: 999999999999999998n });
+    expect(vm.getGlobal("tinyInvOk")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("negExpCaught")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("overflowCaught")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("factCaught")).toEqual({ kind: "Boolean", value: true });
+  });
 });

@@ -49,6 +49,20 @@ export function isNumVal(v: QValue): v is NumericValue {
   );
 }
 
+export const INT_MIN = -2147483648;
+export const INT_MAX = 2147483647;
+
+export function intResult(n: number, loc: SourceLoc): NumericValue {
+  if (!Number.isInteger(n) || n < INT_MIN || n > INT_MAX) {
+    throw new RuntimeError(
+      `Int overflow (${n}); use BigInt for larger integers.`,
+      loc,
+      "MathError"
+    );
+  }
+  return V.int(n) as NumericValue;
+}
+
 export function zeroOfKind(kind: NumericValue["kind"] = "Double"): NumericValue {
   switch (kind) {
     case "Int": return V.int(0) as NumericValue;
@@ -548,7 +562,16 @@ export function execFactorial(v: QValue, loc: SourceLoc): QValue {
   if (v.kind === "Int") {
     if (v.value < 0) throw new RuntimeError("Factorial is undefined for negative integers.", loc, "MathError");
     let acc = 1;
-    for (let i = 2; i <= v.value; i++) acc *= i;
+    for (let i = 2; i <= v.value; i++) {
+      acc *= i;
+      if (acc > INT_MAX) {
+        throw new RuntimeError(
+          `Int overflow in ${v.value}!; use BigInt for larger factorials.`,
+          loc,
+          "MathError"
+        );
+      }
+    }
     return V.int(acc);
   }
   if (v.kind === "BigInt") {
@@ -562,7 +585,7 @@ export function execFactorial(v: QValue, loc: SourceLoc): QValue {
 
 export function negateValue(a: QValue, loc: SourceLoc): QValue {
   switch (a.kind) {
-    case "Int": return V.int(-a.value);
+    case "Int": return intResult(-a.value, loc);
     case "BigInt": return V.bigint(-a.value);
     case "Float": return V.float(-a.value);
     case "Double": return V.double(-a.value);
@@ -606,7 +629,7 @@ export function execBinaryScalar(op: OpCode, a: NumericValue, b: NumericValue, l
     switch (op) {
       case OpCode.INT_DIV:
         if (y === 0) throw new RuntimeError("Division by zero.", loc, "MathError");
-        return V.int(Math.trunc(x / y)) as NumericValue;
+        return intResult(Math.trunc(x / y), loc);
       case OpCode.MOD:
         if (y === 0) throw new RuntimeError("Modulo by zero.", loc, "MathError");
         return V.int(x % y) as NumericValue;
@@ -664,13 +687,20 @@ export function execBinaryScalar(op: OpCode, a: NumericValue, b: NumericValue, l
 
   const x = asNumber(a);
   const y = asNumber(b);
+  if (target === "Int" && op === OpCode.POW && y < 0) {
+    throw new RuntimeError(
+      `Negative exponent (${y}) on Int; use a Double base (e.g. ${x}.0 ** ${y}).`,
+      loc,
+      "MathError"
+    );
+  }
   const res =
     op === OpCode.ADD ? x + y
       : op === OpCode.SUB ? x - y
         : op === OpCode.MUL ? x * y
           : x ** y;
 
-  if (target === "Int") return V.int(res) as NumericValue;
+  if (target === "Int") return intResult(res, loc);
   if (target === "Float") return V.float(res) as NumericValue;
   return V.double(res) as NumericValue;
 }
@@ -763,6 +793,28 @@ export function matTrace(m: MatVal, loc: SourceLoc): QValue {
   return acc;
 }
 
+function bareissDet(a: bigint[][]): bigint {
+  const n = a.length;
+  if (n === 0) return 1n;
+  let sign = 1n;
+  let prev = 1n;
+  for (let k = 0; k < n - 1; k++) {
+    if (a[k][k] === 0n) {
+      const swapRow = a.findIndex((row, i) => i > k && row[k] !== 0n);
+      if (swapRow < 0) return 0n;
+      [a[k], a[swapRow]] = [a[swapRow], a[k]];
+      sign = -sign;
+    }
+    for (let i = k + 1; i < n; i++) {
+      for (let j = k + 1; j < n; j++) {
+        a[i][j] = (a[i][j] * a[k][k] - a[i][k] * a[k][j]) / prev;
+      }
+    }
+    prev = a[k][k];
+  }
+  return sign * a[n - 1][n - 1];
+}
+
 export function matDeterminant(m: MatVal, loc: SourceLoc): QValue {
   if (m.rows !== m.cols) {
     throw new RuntimeError(`Determinant requires a square matrix, got ${m.rows}x${m.cols}.`, loc, "MathError");
@@ -770,10 +822,35 @@ export function matDeterminant(m: MatVal, loc: SourceLoc): QValue {
   const n = m.rows;
   const elemKind = commonNumericKind(m.data, loc);
 
+  if (elemKind === "Int" || elemKind === "BigInt") {
+    const a = Array.from({ length: n }, (_, r) =>
+      Array.from({ length: n }, (_, c) => asBigInt(m.data[r * n + c] as NumericValue))
+    );
+    const det = bareissDet(a);
+    if (elemKind === "BigInt") return V.bigint(det);
+    if (det < BigInt(INT_MIN) || det > BigInt(INT_MAX)) {
+      throw new RuntimeError(
+        `Int overflow in matrix determinant (${det}); cast matrix to BigInt or Double.`,
+        loc,
+        "MathError"
+      );
+    }
+    return V.int(Number(det));
+  }
+
   if (elemKind === "Complex") {
     const a = Array.from({ length: n }, (_, r) =>
       Array.from({ length: n }, (_, c) => asComplex(m.data[r * n + c] as NumericValue))
     );
+    let scale = 0;
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const mag = Math.hypot(a[r][c].re, a[r][c].im);
+        if (mag > scale) scale = mag;
+      }
+    }
+    if (scale === 0) return V.complex(0, 0);
+
     let sign = 1;
     let detRe = 1;
     let detIm = 0;
@@ -788,7 +865,7 @@ export function matDeterminant(m: MatVal, loc: SourceLoc): QValue {
           pivot = r;
         }
       }
-      if (maxMag < 1e-12) return V.complex(0, 0);
+      if (maxMag <= 1e-12 * scale) return V.complex(0, 0);
       if (pivot !== col) {
         [a[col], a[pivot]] = [a[pivot], a[col]];
         sign = -sign;
@@ -819,13 +896,23 @@ export function matDeterminant(m: MatVal, loc: SourceLoc): QValue {
   const a = Array.from({ length: n }, (_, r) =>
     Array.from({ length: n }, (_, c) => asNumber(m.data[r * n + c] as NumericValue))
   );
+
+  let scale = 0;
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      const v = Math.abs(a[r][c]);
+      if (v > scale) scale = v;
+    }
+  }
+  if (scale === 0) return coerceToKind(V.double(0), elemKind, loc);
+
   let det = 1;
   for (let col = 0; col < n; col++) {
     let pivot = col;
     for (let r = col + 1; r < n; r++) {
       if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
     }
-    if (Math.abs(a[pivot][col]) < 1e-12) {
+    if (Math.abs(a[pivot][col]) < 1e-12 * scale) {
       return coerceToKind(V.double(0), elemKind, loc);
     }
     if (pivot !== col) {
@@ -840,8 +927,6 @@ export function matDeterminant(m: MatVal, loc: SourceLoc): QValue {
       }
     }
   }
-  if (elemKind === "Int") return V.int(Math.round(det));
-  if (elemKind === "BigInt") return V.bigint(BigInt(Math.round(det)));
   if (elemKind === "Float") return V.float(det);
   return V.double(det);
 }
@@ -859,6 +944,17 @@ export function matInverse(m: MatVal, loc: SourceLoc): MatVal {
       ...Array.from({ length: n }, (_, c) => ({ re: r === c ? 1 : 0, im: 0 })),
     ]);
 
+    let scale = 0;
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const mag = Math.hypot(aug[r][c].re, aug[r][c].im);
+        if (mag > scale) scale = mag;
+      }
+    }
+    if (scale === 0) {
+      throw new RuntimeError("Matrix is singular and cannot be inverted.", loc, "MathError");
+    }
+
     for (let col = 0; col < n; col++) {
       let pivot = col;
       let maxMag = Math.hypot(aug[col][col].re, aug[col][col].im);
@@ -869,7 +965,7 @@ export function matInverse(m: MatVal, loc: SourceLoc): MatVal {
           pivot = r;
         }
       }
-      if (maxMag < 1e-12) {
+      if (maxMag < 1e-12 * scale) {
         throw new RuntimeError("Matrix is singular and cannot be inverted.", loc, "MathError");
       }
       if (pivot !== col) [aug[col], aug[pivot]] = [aug[pivot], aug[col]];
@@ -909,12 +1005,23 @@ export function matInverse(m: MatVal, loc: SourceLoc): MatVal {
     ...Array.from({ length: n }, (_, c) => (r === c ? 1 : 0)),
   ]);
 
+  let scale = 0;
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      const v = Math.abs(aug[r][c]);
+      if (v > scale) scale = v;
+    }
+  }
+  if (scale === 0) {
+    throw new RuntimeError("Matrix is singular and cannot be inverted.", loc, "MathError");
+  }
+
   for (let col = 0; col < n; col++) {
     let pivot = col;
     for (let r = col + 1; r < n; r++) {
       if (Math.abs(aug[r][col]) > Math.abs(aug[pivot][col])) pivot = r;
     }
-    if (Math.abs(aug[pivot][col]) < 1e-12) {
+    if (Math.abs(aug[pivot][col]) < 1e-12 * scale) {
       throw new RuntimeError("Matrix is singular and cannot be inverted.", loc, "MathError");
     }
     if (pivot !== col) [aug[col], aug[pivot]] = [aug[pivot], aug[col]];

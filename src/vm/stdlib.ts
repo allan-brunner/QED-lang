@@ -23,6 +23,9 @@ import {
   cloneValue,
   commonNumericKind,
   compareOrdered,
+  INT_MIN,
+  INT_MAX,
+  intResult,
 } from "./ops.js";
 import { FunctionProto, NativeFn, QStruct, QValue, V } from "./value.js";
 import { loadAnalysisModule } from "./analysis.js";
@@ -202,7 +205,14 @@ function luDecomposeReal(
         L[pivot][c] = tmp;
       }
     }
-    if (Math.abs(U[k][k]) <= 1e-12) continue;
+    let scale = 0;
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const v = Math.abs(U[r][c]);
+        if (v > scale) scale = v;
+      }
+    }
+    if (scale === 0 || Math.abs(U[k][k]) <= 1e-12 * scale) continue;
     for (let i = k + 1; i < n; i++) {
       const factor = U[i][k] / U[k][k];
       L[i][k] = factor;
@@ -499,17 +509,21 @@ export function loadBuiltinModule(
       globals.set("min", native("min", (args, callLoc) => V.double(Math.min(numArg(args[0], callLoc), numArg(args[1], callLoc)))));
       globals.set("max", native("max", (args, callLoc) => V.double(Math.max(numArg(args[0], callLoc), numArg(args[1], callLoc)))));
 
-      globals.set("floor", native("floor", (args, callLoc) => V.int(Math.floor(numArg(args[0], callLoc)))));
-      globals.set("ceil", native("ceil", (args, callLoc) => V.int(Math.ceil(numArg(args[0], callLoc)))));
-      globals.set("round", native("round", (args, callLoc) => V.int(Math.round(numArg(args[0], callLoc)))));
-      globals.set("gcd", native("gcd", (args, callLoc) => V.int(gcdInt(intArg(args[0], callLoc), intArg(args[1], callLoc)))));
+      globals.set("floor", native("floor", (args, callLoc) => intResult(Math.floor(numArg(args[0], callLoc)), callLoc)));
+      globals.set("ceil", native("ceil", (args, callLoc) => intResult(Math.ceil(numArg(args[0], callLoc)), callLoc)));
+      globals.set("round", native("round", (args, callLoc) => {
+        const x = numArg(args[0], callLoc);
+        const rounded = x === 0 ? 0 : Math.sign(x) * Math.round(Math.abs(x));
+        return intResult(rounded, callLoc);
+      }));
+      globals.set("gcd", native("gcd", (args, callLoc) => intResult(gcdInt(intArg(args[0], callLoc), intArg(args[1], callLoc)), callLoc)));
       globals.set(
         "lcm",
         native("lcm", (args, callLoc) => {
           const a = Math.abs(intArg(args[0], callLoc));
           const b = Math.abs(intArg(args[1], callLoc));
           if (a === 0 || b === 0) return V.int(0);
-          return V.int((a / gcdInt(a, b)) * b);
+          return intResult((a / gcdInt(a, b)) * b, callLoc);
         })
       );
       globals.set("hypot", native("hypot", (args, callLoc) => V.double(Math.hypot(numArg(args[0], callLoc), numArg(args[1], callLoc)))));
@@ -530,18 +544,26 @@ export function loadBuiltinModule(
         if (n < 0 || k < 0) throw new RuntimeError("comb requires non-negative integers.", callLoc, "MathError");
         if (k > n) return V.int(0);
         const r = Math.min(k, n - k);
-        let acc = 1;
-        for (let i = 1; i <= r; i++) acc = (acc * (n - r + i)) / i;
-        return V.int(Math.round(acc));
+        let acc = 1n;
+        for (let i = 1; i <= r; i++) acc = (acc * BigInt(n - r + i)) / BigInt(i);
+        if (acc > BigInt(INT_MAX)) {
+          throw new RuntimeError(`Int overflow in comb(${n}, ${k}) (${acc}).`, callLoc, "MathError");
+        }
+        return V.int(Number(acc));
       }));
       globals.set("perm", native("perm", (args, callLoc) => {
         const n = intArg(args[0], callLoc);
         const k = intArg(args[1], callLoc);
         if (n < 0 || k < 0) throw new RuntimeError("perm requires non-negative integers.", callLoc, "MathError");
         if (k > n) return V.int(0);
-        let acc = 1;
-        for (let i = 0; i < k; i++) acc *= n - i;
-        return V.int(acc);
+        let acc = 1n;
+        for (let i = 0; i < k; i++) {
+          acc *= BigInt(n - i);
+          if (acc > BigInt(INT_MAX)) {
+            throw new RuntimeError(`Int overflow in perm(${n}, ${k}).`, callLoc, "MathError");
+          }
+        }
+        return V.int(Number(acc));
       }));
       globals.set("isPrime", native("isPrime", (args, callLoc) => V.bool(isPrimeInt(intArg(args[0], callLoc)))));
       globals.set(
@@ -561,7 +583,7 @@ export function loadBuiltinModule(
           if (b.value === 0) throw new RuntimeError("Division by zero.", callLoc, "MathError");
           return {
             kind: "Tuple",
-            elements: [V.int(Math.trunc(a.value / b.value)), V.int(a.value % b.value)],
+            elements: [intResult(Math.trunc(a.value / b.value), callLoc), V.int(a.value % b.value)],
           };
         })
       );
@@ -857,10 +879,17 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
           return V.double(Math.sqrt(n));
         case "abs":
           if (obj.kind === "BigInt") return V.bigint(obj.value < 0n ? -obj.value : obj.value);
-          if (obj.kind === "Int") return V.int(Math.abs(obj.value));
+          if (obj.kind === "Int") return intResult(Math.abs(obj.value), loc);
           if (obj.kind === "Float") return V.float(Math.abs(obj.value));
           return V.double(Math.abs(obj.value));
-        case "toInt": return V.int(n);
+        case "toInt":
+          if (obj.kind === "BigInt") {
+            if (obj.value < BigInt(INT_MIN) || obj.value > BigInt(INT_MAX)) {
+              throw new RuntimeError(`BigInt ${obj.value} out of 32-bit Int range.`, loc, "MathError");
+            }
+            return V.int(Number(obj.value));
+          }
+          return intResult(Math.trunc(n), loc);
         case "toBigInt": return V.bigint(asBigInt(obj));
         case "toFloat": return V.float(n);
         case "toDouble": return V.double(n);
@@ -893,8 +922,8 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
           throw new RuntimeError(`Cannot parse '${obj.value}' as Int.`, loc, "ValueError");
         }
         const n = Number(s);
-        if (!Number.isSafeInteger(n)) {
-          throw new RuntimeError(`Integer '${obj.value}' is out of Int range; use '.toBigInt'.`, loc, "ValueError");
+        if (!Number.isInteger(n) || n < INT_MIN || n > INT_MAX) {
+          throw new RuntimeError(`Integer '${obj.value}' is out of 32-bit Int range; use '.toBigInt'.`, loc, "ValueError");
         }
         return V.int(n);
       }

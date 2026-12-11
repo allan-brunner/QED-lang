@@ -6,6 +6,7 @@ export interface BuiltinMemberInfo {
   readonly type: Type;
   readonly doc: string;
   readonly mutating?: boolean;
+  readonly throwsType?: Type;
 }
 
 const MathErrorType: Type = { kind: "Struct", name: "MathError" };
@@ -157,10 +158,10 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
     [
       "linalg",
       defineModule({
-        identity: constSym(fn([Types.Int], { kind: "Matrix", element: Types.Double }), "Creates an `n × n` identity matrix of `Double`s."),
-        zeros: constSym(fn([Types.Int, Types.Int], { kind: "Matrix", element: Types.Double }), "Creates a `rows × cols` matrix filled with `0.0`."),
-        ones: constSym(fn([Types.Int, Types.Int], { kind: "Matrix", element: Types.Double }), "Creates a `rows × cols` matrix filled with `1.0`."),
-        zeroVec: constSym(fn([Types.Int], { kind: "Vector", element: Types.Double }), "Creates a zero vector of length `n`."),
+        identity: constSym(fn([Types.Int], { kind: "Matrix", element: Types.Double }, MathErrorType), "Creates an `n × n` identity matrix of `Double`s (throws `MathError` if `n <= 0`)."),
+        zeros: constSym(fn([Types.Int, Types.Int], { kind: "Matrix", element: Types.Double }, MathErrorType), "Creates a `rows × cols` matrix filled with `0.0` (throws `MathError` if dimensions `<= 0`)."),
+        ones: constSym(fn([Types.Int, Types.Int], { kind: "Matrix", element: Types.Double }, MathErrorType), "Creates a `rows × cols` matrix filled with `1.0` (throws `MathError` if dimensions `<= 0`)."),
+        zeroVec: constSym(fn([Types.Int], { kind: "Vector", element: Types.Double }, MathErrorType), "Creates a zero vector of length `n` (throws `MathError` if `n < 0`)."),
         solve: constSym(
           fn(
             [{ kind: "Matrix", element: Types.Double }, { kind: "Vector", element: Types.Double }],
@@ -400,7 +401,12 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
   } else if (isNumeric(objType)) {
     const isComplex = objType.kind === "Primitive" && objType.name === "Complex";
     members.push(
-      { name: "sqrt", type: isComplex ? Types.Complex : Types.Double, doc: "Principal square root." },
+      {
+        name: "sqrt",
+        type: isComplex ? Types.Complex : Types.Double,
+        doc: isComplex ? "Principal complex square root (total; never throws)." : "Principal real square root (throws `MathError` if negative).",
+        ...(isComplex ? {} : { throwsType: MathErrorType }),
+      },
       { name: "abs", type: isComplex ? Types.Double : objType, doc: isComplex ? "Modulus (magnitude) √(re² + im²)." : "Absolute value." }
     );
     if (!isComplex) {
@@ -432,9 +438,9 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "endsWith", type: fn([Types.String], Types.Boolean), doc: "Checks whether the string ends with the given suffix." },
       { name: "split", type: fn([Types.String], { kind: "List", element: Types.String }), doc: "Splits the string around every occurrence of the separator." },
       { name: "lines", type: { kind: "List", element: Types.String }, doc: "Splits the string into lines (`\\n` or `\\r\\n`), omitting a single trailing newline." },
-      { name: "toInt", type: Types.Int, doc: "Parses a base-10 integer string into an `Int` (throws `ValueError` if invalid)." },
-      { name: "toBigInt", type: Types.BigInt, doc: "Parses a base-10 integer string into a `BigInt` (throws `ValueError` if invalid)." },
-      { name: "toDouble", type: Types.Double, doc: "Parses a floating-point string into a `Double` (throws `ValueError` if invalid)." },
+      { name: "toInt", type: Types.Int, throwsType: ValueErrorType, doc: "Parses a base-10 integer string into an `Int` (throws `ValueError` if invalid)." },
+      { name: "toBigInt", type: Types.BigInt, throwsType: ValueErrorType, doc: "Parses a base-10 integer string into a `BigInt` (throws `ValueError` if invalid)." },
+      { name: "toDouble", type: Types.Double, throwsType: ValueErrorType, doc: "Parses a floating-point string into a `Double` (throws `ValueError` if invalid)." },
       { name: "replace", type: fn([Types.String, Types.String], Types.String), doc: "Replaces all occurrences of `search` with `replacement`." },
       { name: "indexOf", type: fn([Types.String], Types.Int), doc: "Returns the first index of `substring`, or `-1` if not found." },
       { name: "trimStart", type: Types.String, doc: "Removes leading whitespace." },
@@ -450,7 +456,7 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "length", type: Types.Int, doc: "Number of components in the vector." },
       { name: "norm", type: Types.Double, doc: "Euclidean (L2) norm `‖v‖`." },
       { name: "sum", type: objType.element, doc: "Sum of all vector components." },
-      { name: "unit", type: vecTarget, doc: "Normalized unit vector `v / ‖v‖`." },
+      { name: "unit", type: vecTarget, throwsType: MathErrorType, doc: "Normalized unit vector `v / ‖v‖` (throws `MathError` on zero vector)." },
       { name: "dot", type: fn([vecTarget], isComplex ? Types.Complex : Types.Double, MathErrorType), doc: "Dot product with another vector of equal length (throws `MathError` on dimension mismatch)." },
       { name: "map", type: fn([fn([objType.element], Types.Double)], { kind: "Vector", element: Types.Double }), doc: "Returns a new vector by applying numeric `fn` to each element." },
       { name: "filter", type: fn([fn([objType.element], Types.Boolean)], objType), doc: "Returns a new vector containing elements where `pred(x)` is `true`." },
@@ -460,11 +466,11 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "forEach", type: fn([fn([objType.element], Types.Void)], Types.Void), doc: "Invokes `fn` on each element in order." },
       { name: "appending", type: fn([objType.element], objType), doc: "Returns a new vector with the element appended (works on `const` vectors)." },
       { name: "prod", type: objType.element, doc: "Product of all vector components (returns 1 for an empty vector)." },
-      { name: "mean", type: isComplex ? Types.Complex : Types.Double, doc: "Arithmetic mean of all vector components (throws `MathError` if empty)." },
+      { name: "mean", type: isComplex ? Types.Complex : Types.Double, throwsType: MathErrorType, doc: "Arithmetic mean of all vector components (throws `MathError` if empty)." },
       ...(isOrdered(objType.element)
         ? [
-          { name: "min", type: objType.element, doc: "Minimum component of the vector (throws `ValueError` if empty)." },
-          { name: "max", type: objType.element, doc: "Maximum component of the vector (throws `ValueError` if empty)." },
+          { name: "min", type: objType.element, throwsType: ValueErrorType, doc: "Minimum component of the vector (throws `ValueError` if empty)." },
+          { name: "max", type: objType.element, throwsType: ValueErrorType, doc: "Maximum component of the vector (throws `ValueError` if empty)." },
         ]
         : []),
       { name: "count", type: fn([fn([objType.element], Types.Boolean)], Types.Int), doc: "Counts how many elements satisfy `pred`." },
@@ -478,9 +484,9 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "cols", type: Types.Int, doc: "Number of columns in the matrix." },
       { name: "T", type: objType, doc: "Matrix transpose (shorthand for `.transpose`)." },
       { name: "transpose", type: objType, doc: "Returns the transposed matrix." },
-      { name: "trace", type: objType.element, doc: "Sum of diagonal entries (square matrices only)." },
-      { name: "det", type: objType.element, doc: "Determinant (square matrices only)." },
-      { name: "inv", type: { kind: "Matrix", element: isComplex ? Types.Complex : Types.Double }, doc: "Multiplicative inverse `M⁻¹` (non-singular square matrices only)." },
+      { name: "trace", type: objType.element, throwsType: MathErrorType, doc: "Sum of diagonal entries (throws `MathError` if non-square)." },
+      { name: "det", type: objType.element, throwsType: MathErrorType, doc: "Determinant (throws `MathError` if non-square)." },
+      { name: "inv", type: { kind: "Matrix", element: isComplex ? Types.Complex : Types.Double }, throwsType: MathErrorType, doc: "Multiplicative inverse `M⁻¹` (throws `MathError` if non-square or singular)." },
       { name: "map", type: fn([fn([objType.element], Types.Double)], { kind: "Matrix", element: Types.Double }), doc: "Returns a new matrix by applying numeric `fn` to every cell." },
     );
   } else if (objType.kind === "List") {
@@ -594,6 +600,13 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
   }
 
   return members;
+}
+
+export function isBuiltinEntry(name: string, entry: SymbolEntry): boolean {
+  for (const mod of BUILTIN_MODULES.values()) {
+    if (mod.get(name) === entry) return true;
+  }
+  return false;
 }
 
 export function lookupBuiltinMemberInfo(objType: Type, name: string): BuiltinMemberInfo | undefined {
