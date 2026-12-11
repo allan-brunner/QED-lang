@@ -34,7 +34,7 @@ export enum OpCode {
   DEFINE_GLOBAL,      // [u16 nameIdx]         globals[name] = pop()
   GET_UPVALUE,        // [u16 upIdx]           push upvalues[upIdx]
   SET_UPVALUE,        // [u16 upIdx]           upvalues[upIdx] = peek(0)
-  CLOSE_UPVALUE,      // []                    hoist top stack slot onto heap and pop
+  CLOSE_UPVALUE,      // [u16 fromSlot]        detach open upvalues with slot >= fromSlot
 
   // Arithmetic, linear algebra and bitwise
   ADD,                // []                    pop b, a -> push a + b
@@ -142,7 +142,7 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.FALSE]: { name: "FALSE", operands: "none" },
   [OpCode.POP]: { name: "POP", operands: "none" },
   [OpCode.DUP]: { name: "DUP", operands: "none" },
-  [OpCode.DUP_N]: { name: "DUP_N", operands: "none" },
+  [OpCode.DUP_N]: { name: "DUP_N", operands: "u8" },
 
   [OpCode.GET_LOCAL]: { name: "GET_LOCAL", operands: "u16" },
   [OpCode.SET_LOCAL]: { name: "SET_LOCAL", operands: "u16" },
@@ -151,7 +151,7 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.DEFINE_GLOBAL]: { name: "DEFINE_GLOBAL", operands: "const16" },
   [OpCode.GET_UPVALUE]: { name: "GET_UPVALUE", operands: "u16" },
   [OpCode.SET_UPVALUE]: { name: "SET_UPVALUE", operands: "u16" },
-  [OpCode.CLOSE_UPVALUE]: { name: "CLOSE_UPVALUE", operands: "none" },
+  [OpCode.CLOSE_UPVALUE]: { name: "CLOSE_UPVALUE", operands: "u16" },
 
   [OpCode.ADD]: { name: "ADD", operands: "none" },
   [OpCode.SUB]: { name: "SUB", operands: "none" },

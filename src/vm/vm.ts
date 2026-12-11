@@ -32,6 +32,7 @@ export type FileReaderFn = (path: string) => string | undefined;
 
 interface CallFrame {
   readonly closure: ClosureValue;
+  readonly openUpvalues: Upvalue[];
   readonly locals: QValue[];
   readonly stackBase: number;
   readonly returnOverride?: QValue;
@@ -93,6 +94,29 @@ export class VM {
 
   public getGlobal(name: string): QValue | undefined {
     return this.globals.get(name);
+  }
+
+  private captureLocal(frame: CallFrame, slot: number): Upvalue {
+    const existing = frame.openUpvalues.find((uv) => uv.slot === slot);
+    if (existing) return existing;
+    const uv: Upvalue = { locals: frame.locals, slot };
+    frame.openUpvalues.push(uv);
+    return uv;
+  }
+
+  private closeUpvalues(frame: CallFrame, fromSlot: number): void {
+    if (frame.openUpvalues.length === 0) return;
+    let writeIdx = 0;
+    for (let i = 0; i < frame.openUpvalues.length; i++) {
+      const uv = frame.openUpvalues[i];
+      if (uv.slot >= fromSlot) {
+        uv.locals = [uv.locals[uv.slot]];
+        uv.slot = 0;
+      } else {
+        frame.openUpvalues[writeIdx++] = uv;
+      }
+    }
+    frame.openUpvalues.length = writeIdx;
   }
 
   private execLoop(stopFrameDepth: number, stopHandlerDepth: number): QValue {
@@ -212,6 +236,11 @@ export class VM {
             const val = cloneValue(this.pop(loc));
             uv.locals[uv.slot] = val;
             this.stack.push(cloneValue(val));
+            break;
+          }
+          case OpCode.CLOSE_UPVALUE: {
+            const fromSlot = readU16();
+            this.closeUpvalues(frame, fromSlot);
             break;
           }
           case OpCode.DEFINE_GLOBAL: {
@@ -757,7 +786,7 @@ export class VM {
             }
             const upvalues: Upvalue[] = fnConst.proto.upvalues.map((desc) =>
               desc.isLocal
-                ? { locals: frame.locals, slot: desc.index }
+                ? this.captureLocal(frame, desc.index)
                 : frame.closure.upvalues[desc.index]
             );
             this.stack.push({ kind: "Function", proto: fnConst.proto, upvalues });
@@ -796,6 +825,7 @@ export class VM {
           case OpCode.RETURN: {
             const result = this.stack.pop() ?? V.void;
             const finished = this.frames.pop()!;
+            this.closeUpvalues(finished, 0);
             while (
               this.handlers.length > 0 &&
               this.handlers[this.handlers.length - 1].frameDepth > this.frames.length
@@ -887,6 +917,7 @@ export class VM {
     }
     this.frames.push({
       closure: fn,
+      openUpvalues: [],
       locals,
       stackBase: opts?.stackBase ?? this.stack.length,
       returnOverride: opts?.returnOverride,
@@ -1136,6 +1167,9 @@ export class VM {
       throw new RuntimeError(`Uncaught ${detail}`, loc, "Fatal");
     }
     const handler = this.handlers.pop()!;
+    for (let i = handler.frameDepth; i < this.frames.length; i++) {
+      this.closeUpvalues(this.frames[i], 0);
+    }
     this.frames.length = handler.frameDepth;
     this.stack.length = handler.stackDepth;
     syncFrame();
@@ -1173,6 +1207,9 @@ export class VM {
       }
       return this.execLoop(savedFrameDepth, savedHandlerDepth);
     } catch (err) {
+      for (let i = savedFrameDepth; i < this.frames.length; i++) {
+        this.closeUpvalues(this.frames[i], 0);
+      }
       this.frames.length = savedFrameDepth;
       this.handlers.length = savedHandlerDepth;
       this.stack.length = savedStackLen;

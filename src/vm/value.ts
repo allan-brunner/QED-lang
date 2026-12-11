@@ -6,8 +6,8 @@ export interface UpvalueDesc {
 }
 
 export interface Upvalue {
-  readonly locals: QValue[];
-  readonly slot: number;
+  locals: QValue[];
+  slot: number;
 }
 
 export interface FunctionProto {
