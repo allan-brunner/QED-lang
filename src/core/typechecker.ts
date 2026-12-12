@@ -47,7 +47,8 @@ import { isProvablySafeBuiltinCall, isProvablySafeBuiltinMember } from "./typech
 export * from "./typechecker/model.js";
 
 export class TypeChecker {
-  private scope = new Scope();
+  private readonly prelude = new Scope();
+  private scope = new Scope(this.prelude);
   private readonly funcParamScopes: Scope[] = [];
 
   private readonly moduleLoader?: ModuleLoader;
@@ -112,6 +113,10 @@ export class TypeChecker {
 
   private get currentOwnerName(): string | undefined {
     return this.currentStruct?.name ?? this.currentEnum?.name;
+  }
+
+  private isTopLevel(): boolean {
+    return this.scope.parent === this.prelude;
   }
 
   private capture(fn: () => void): void {
@@ -936,15 +941,15 @@ export class TypeChecker {
     const builtin = BUILTIN_MODULES.get(importPath);
     if (builtin) {
       for (const [name, entry] of builtin) {
-        const existing = this.scope.lookup(name);
+        const existing = this.prelude.lookupOwn(name);
         if (existing && existing !== entry) {
           throw new TypeCheckError(
-            `Import '${importPath}' conflicts with existing symbol '${name}'.`,
+            `Import '${importPath}' conflicts with existing built-in symbol '${name}'.`,
             stmt.path
           );
         }
         if (!existing) {
-          this.scope.define(name, entry);
+          this.prelude.define(name, entry);
         }
       }
       this.recordHover(stmt.path, "module", `import "${importPath}"`, BUILTIN_MODULE_DOCS.get(importPath));
@@ -1489,7 +1494,7 @@ export class TypeChecker {
       }
 
       case "TraitDecl": {
-        if (this.scope.parent !== undefined) {
+        if (!this.isTopLevel()) {
           throw new TypeCheckError("'trait' declarations are only allowed at the top level.", stmt.identifier);
         }
         const tr = this.traits.get(stmt.identifier.lexeme)!;
@@ -1499,7 +1504,7 @@ export class TypeChecker {
       }
 
       case "StructDecl": {
-        if (this.scope.parent !== undefined) {
+        if (!this.isTopLevel()) {
           throw new TypeCheckError("'struct' declarations are only allowed at the top level.", stmt.identifier);
         }
         const st = this.structs.get(stmt.identifier.lexeme)!;
@@ -1598,7 +1603,7 @@ export class TypeChecker {
       }
 
       case "EnumDecl": {
-        if (this.scope.parent !== undefined) {
+        if (!this.isTopLevel()) {
           throw new TypeCheckError("'enum' declarations are only allowed at the top level.", stmt.identifier);
         }
         const en = this.enums.get(stmt.identifier.lexeme)!;
@@ -1688,7 +1693,7 @@ export class TypeChecker {
       }
 
       case "ImportDecl": {
-        if (this.scope.parent !== undefined) {
+        if (!this.isTopLevel()) {
           throw new TypeCheckError("'import' statements are only allowed at the top level.", stmt.path);
         }
         return;
@@ -4577,7 +4582,11 @@ export class TypeChecker {
   }
 
   public getTopLevelSymbols(): ReadonlyMap<string, SymbolEntry> {
-    return new Map(this.scope.entries());
+    const merged = new Map<string, SymbolEntry>(this.prelude.entries());
+    for (const [name, entry] of this.scope.entries()) {
+      merged.set(name, entry);
+    }
+    return merged;
   }
 
   public getStructs(): ReadonlyMap<string, StructInfo> { return this.structs; }

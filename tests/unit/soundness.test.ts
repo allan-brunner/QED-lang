@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { analyze } from "../../src/core/analyzer.js";
+import { tokenize } from "../../src/core/lexer.js";
+import { Parser } from "../../src/core/parser.js";
 import { Compiler } from "../../src/compiler/compiler.js";
 import { VM } from "../../src/vm/vm.js";
 
@@ -267,5 +269,58 @@ describe("QED Type Soundness", () => {
     expect(vm.getGlobal("negExpCaught")).toEqual({ kind: "Boolean", value: true });
     expect(vm.getGlobal("overflowCaught")).toEqual({ kind: "Boolean", value: true });
     expect(vm.getGlobal("factCaught")).toEqual({ kind: "Boolean", value: true });
+  });
+
+  it("checks real domains of ln/log10/log2/asin/acos at compile time and runtime", () => {
+    // Provably safe calls need no `throws`
+    expect(analyze(`
+    import "math";
+    func softplus(x: Double): Double => ln(exp(x) + 1.0);
+    func safeLog(x: Double): Double => log(x ** 2 + 1.0, 2);
+    func safeAngle(x: Double): Double => asin(clamp(x, -1.0, 1.0)) + acos(0.5);
+  `).diagnostics).toEqual([]);
+
+    // Unproven inputs must declare `throws MathError` or catch
+    expect(analyze(`import "math"; func f(x: Double): Double => ln(x);`).ok).toBe(false);
+    expect(analyze(`import "math"; func f(x: Double): Double => log10(x);`).ok).toBe(false);
+    expect(analyze(`import "math"; func f(x: Double): Double => asin(x);`).ok).toBe(false);
+    expect(analyze(`import "math"; func f(x: Double): Double => acos(x);`).ok).toBe(false);
+
+    // Runtime domain errors are catchable MathErrors (never silent NaN / -Infinity)
+    const vm = runQED(`
+    import "math";
+    let lnZero = try { ln(0.0); false } catch { _: MathError => true };
+    let lnNeg = try { ln(-2.0); false } catch { _: MathError => true };
+    let log2Neg = try { log2(-1.0); false } catch { _: MathError => true };
+    let asinHigh = try { asin(1.5); false } catch { _: MathError => true };
+    let acosLow = try { acos(-1.1); false } catch { _: MathError => true };
+  `);
+    expect(vm.getGlobal("lnZero")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("lnNeg")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("log2Neg")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("asinHigh")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("acosLow")).toEqual({ kind: "Boolean", value: true });
+  });
+
+  it("places built-in imports in a prelude scope so user symbols can shadow them without leaking transitively", () => {
+    const vm = runQED(`
+    import "math";
+    import "stats";
+
+    let e = 42;
+    let mean = 100;
+    func min(a: Int, b: Int): Int => a < b ? a : b;
+    let m = min(7, 3);
+  `);
+    expect(vm.getGlobal("e")).toEqual({ kind: "Int", value: 42 });
+    expect(vm.getGlobal("mean")).toEqual({ kind: "Int", value: 100 });
+    expect(vm.getGlobal("m")).toEqual({ kind: "Int", value: 3 });
+
+    // Transitive built-in imports in a user module must not pollute the importer
+    const loader = (path: string) =>
+      path === "helper"
+        ? new Parser(tokenize(`import "math"; func area(r: Double): Double => π * r ** 2;`)).parseProgram()
+        : undefined;
+    expect(analyze(`import "helper"; let x = sin(1.0);`, { moduleLoader: loader }).ok).toBe(false);
   });
 });
