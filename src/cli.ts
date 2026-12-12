@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
@@ -5,22 +6,20 @@ import { analyze } from "./core/analyzer.js";
 import { QEDError } from "./core/diagnostics.js";
 import { tokenize } from "./core/lexer.js";
 import { Parser } from "./core/parser.js";
+import { createModuleLoader } from "./core/modules.js";
 import { ModuleLoader, TypeChecker } from "./core/typechecker.js";
 import { Compiler } from "./compiler/compiler.js";
 import { disassembleChunk } from "./vm/disassembler.js";
 import { RuntimeError, VM, valueToString } from "./vm/vm.js";
 
 function createFsModuleLoader(baseDir: string): ModuleLoader {
-  return (importPath: string) => {
-    const candidates = [
-      path.resolve(baseDir, importPath),
-      path.resolve(baseDir, `${importPath}.qed`),
-    ];
-    const resolved = candidates.find((p) => fs.existsSync(p) && fs.statSync(p).isFile());
-    if (!resolved) return undefined;
-    const source = fs.readFileSync(resolved, "utf8");
-    return new Parser(tokenize(source)).parseProgram();
-  };
+  return createModuleLoader((file) => {
+    const candidate = path.resolve(baseDir, file);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return fs.readFileSync(candidate, "utf8");
+    }
+    return undefined;
+  });
 }
 
 // Counts unclosed (), [], {} outside strings and // comments for multi-line REPL input
@@ -86,6 +85,8 @@ function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: bo
 
   try {
     const vm = new VM({
+      maxSteps: 5_000_000,
+      maxCallDepth: 50_000,
       stdout: (line) => process.stdout.write(line),
       readFile: (filePath) => {
         const relativeToScript = path.resolve(scriptDir, filePath);

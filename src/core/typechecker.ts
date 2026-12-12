@@ -971,9 +971,10 @@ export class TypeChecker {
         throw new TypeCheckError(`Cannot resolve module '${importPath}'.`, stmt.path);
       }
 
+      const resolvedFile = loaded.file ?? importPath;
       const loadDiags = loaded.diagnostics ?? [];
       for (const d of loadDiags) {
-        this.diagnostics.push(d.file ? d : { ...d, file: importPath });
+        this.diagnostics.push(d.file ? d : { ...d, file: resolvedFile });
       }
 
       this.loadingModules.add(importPath);
@@ -985,7 +986,7 @@ export class TypeChecker {
         });
         const childDiags = child.checkProgram(loaded.stmts);
         for (const d of childDiags) {
-          this.diagnostics.push(d.file ? d : { ...d, file: importPath });
+          this.diagnostics.push(d.file ? d : { ...d, file: resolvedFile });
         }
 
         const modMap = new Map(child.loadedModules);

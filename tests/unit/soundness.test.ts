@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { analyze } from "../../src/core/analyzer.js";
 import { tokenize } from "../../src/core/lexer.js";
+import { createModuleLoader } from "../../src/core/modules.js";
 import { Parser } from "../../src/core/parser.js";
 import { Compiler } from "../../src/compiler/compiler.js";
 import { VM } from "../../src/vm/vm.js";
@@ -322,5 +323,58 @@ describe("QED Type Soundness", () => {
         ? new Parser(tokenize(`import "math"; func area(r: Double): Double => π * r ** 2;`)).parseProgram()
         : undefined;
     expect(analyze(`import "helper"; let x = sin(1.0);`, { moduleLoader: loader }).ok).toBe(false);
+  });
+
+  it("parses <<=, >>= and div=, separates block statements across newlines, and flags forgotten semicolons", () => {
+    const vm = runQED(`
+    let a = 1;
+    a <<= 3;
+    let b = 64;
+    b >>= 2;
+    let c = 17;
+    c div= 5;
+
+    let sum = 0;
+    for x in [1 to 3] {
+      sum += x;
+    }
+    [10, 20].forEach(n => { sum += n; });
+
+    let normVal = 0.0;
+    if sum > 0 {
+      normVal = 1.0;
+    }
+    <3.0, 4.0>.norm;
+  `);
+
+    expect(vm.getGlobal("a")).toEqual({ kind: "Int", value: 8 });
+    expect(vm.getGlobal("b")).toEqual({ kind: "Int", value: 16 });
+    expect(vm.getGlobal("c")).toEqual({ kind: "Int", value: 3 });
+    expect(vm.getGlobal("sum")).toEqual({ kind: "Int", value: 36 });
+
+    const missingSemi = analyze(`{\n  let x = 1;\n  x + 1\n  let y = 2;\n}`);
+    expect(missingSemi.ok).toBe(false);
+    expect(missingSemi.diagnostics[0].message).toMatch(/Expected ';'/);
+  });
+
+  it("tags imported module type and lexer errors with the resolved module filename", () => {
+    const loader = createModuleLoader((f) => ({
+      "lib_type.qed": `let y: Int = "oops";`,
+      "lib_lex.qed": `let z = "unclosed`,
+    })[f]);
+
+    const typeRes = analyze(`import "lib_type";\nlet x = 1;`, {
+      file: "main.qed",
+      moduleLoader: loader,
+    });
+    expect(typeRes.ok).toBe(false);
+    expect(typeRes.diagnostics[0].file).toBe("lib_type.qed");
+
+    const lexRes = analyze(`import "lib_lex";\nlet x = 1;`, {
+      file: "main.qed",
+      moduleLoader: loader,
+    });
+    expect(lexRes.ok).toBe(false);
+    expect(lexRes.diagnostics[0].file).toBe("lib_lex.qed");
   });
 });
