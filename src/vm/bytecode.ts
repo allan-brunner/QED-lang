@@ -94,6 +94,7 @@ export enum OpCode {
   INDEX_SET,          // [u8 idxCount]         pop val, idxs..., obj -> push val
   SLICE,              // [u8 flags]            bit0=hasStart, bit1=hasEnd -> push slice
   ITER_INIT,          // []                    pop iterable -> push Iterator
+  ITER_RANGE,         // [u8 flags]            bit0=inclusive, bit1=hasStep -> push RangeIterator
   ITER_NEXT,          // [u16 jumpOffset]      peek Iterator -> push next OR jump if done
 
   // Functions and structs
@@ -207,6 +208,7 @@ export const OPCODE_INFO: Readonly<Record<OpCode, OpCodeMeta>> = {
   [OpCode.INDEX_SET]: { name: "INDEX_SET", operands: "u8" },
   [OpCode.SLICE]: { name: "SLICE", operands: "u8" },
   [OpCode.ITER_INIT]: { name: "ITER_INIT", operands: "none" },
+  [OpCode.ITER_RANGE]: { name: "ITER_RANGE", operands: "u8" },
   [OpCode.ITER_NEXT]: { name: "ITER_NEXT", operands: "jump16" },
 
   [OpCode.CLOSURE]: { name: "CLOSURE", operands: "const16" },

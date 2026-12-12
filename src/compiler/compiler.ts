@@ -1004,7 +1004,13 @@ export class Compiler {
     switch (expr.kind) {
       case "IntLit": {
         const coerceTo = this.root.coercions?.get(expr);
-        if (coerceTo === "BigInt") {
+        const exprType = this.root.exprTypes?.get(expr);
+        if (
+          coerceTo === "BigInt" ||
+          (exprType?.kind === "Primitive" && exprType.name === "BigInt") ||
+          expr.value < -2147483648n ||
+          expr.value > 2147483647n
+        ) {
           this.chunk.emitConstant(V.bigint(expr.value), locOf(expr.token));
           return;
         }
@@ -1713,8 +1719,18 @@ export class Compiler {
         try {
           const iterSlot = this.allocTempSlot();
           const firstSlot = this.nextLocalSlot;
-          this.compileExpr(expr.expr);
-          this.chunk.emitOp(OpCode.ITER_INIT, loc);
+          let iterTarget = expr.expr;
+          while (iterTarget.kind === "Grouping") iterTarget = iterTarget.expr;
+          if (iterTarget.kind === "ListDynamicLit") {
+            this.compileExpr(iterTarget.start);
+            this.compileExpr(iterTarget.end);
+            if (iterTarget.step) this.compileExpr(iterTarget.step);
+            const flags = (iterTarget.inclusive ? 1 : 0) | (iterTarget.step ? 2 : 0);
+            this.chunk.emitOpU8(OpCode.ITER_RANGE, flags, locOf(iterTarget.token));
+          } else {
+            this.compileExpr(expr.expr);
+            this.chunk.emitOp(OpCode.ITER_INIT, loc);
+          }
           this.chunk.emitOpU16(OpCode.SET_LOCAL, iterSlot, loc);
           this.chunk.emitOp(OpCode.POP, loc);
           this.operandDepth = baseDepth;

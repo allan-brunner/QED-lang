@@ -215,6 +215,100 @@ describe("VM & Compiler - Scopes, Blocks & Control Flow", () => {
     expect(vm.getGlobal("count")).toEqual({ kind: "Int", value: 6 });
   });
 
+
+  it("captures a fresh loop variable per iteration while preserving shared state within the same iteration", () => {
+    const { vm } = runQED(`
+      // 1. Basis functions x -> x^k built in a for loop
+      let basis: List<(Double) -> Double> = [];
+      for k in [1 to 4] {
+        basis.push(x => x ** k);
+      }
+      let evals = basis.map(f => f(2.0)); // [2, 4, 8, 16]
+
+      // 2. While loop with local capture, nested closure, and continue
+      let nested: List<() -> () -> Int> = [];
+      let i = 0;
+      while i < 4 {
+        i += 1;
+        if i == 2 { continue; }
+        let snap = i * 10;
+        nested.push(() => () => snap);
+      }
+      let nestedVals = nested.map(outer => outer()()); // [10, 30, 40]
+
+      // 3. Two closures in the same iteration still share their mutable local
+      let pairs: List<(() -> Void, () -> Int)> = [];
+      for base in [10, 100] {
+        let count = base;
+        pairs.push((() => { count += 1; }, () => count));
+      }
+      pairs[0].0();
+      pairs[0].0();
+      pairs[1].0();
+      let p0 = pairs[0].1(); // 12
+      let p1 = pairs[1].1(); // 101
+    `);
+
+    expect(vm.getGlobal("evals")).toEqual({
+      kind: "List",
+      elements: [2, 4, 8, 16].map((v) => ({ kind: "Double", value: v })),
+    });
+    expect(vm.getGlobal("nestedVals")).toEqual({
+      kind: "List",
+      elements: [10, 30, 40].map((v) => ({ kind: "Int", value: v })),
+    });
+    expect(vm.getGlobal("p0")).toEqual({ kind: "Int", value: 12 });
+    expect(vm.getGlobal("p1")).toEqual({ kind: "Int", value: 101 });
+  });
+
+  it("streams for-loop ranges lazily without materializing huge lists", () => {
+    const { vm, proto } = runQED(`
+      // 100M Int range and 1T BigInt range break early in O(1) memory
+      let firstBig: Int? = for i in [0 until 100000000] {
+        if i * i > 50 { break i; }
+      };
+
+      let bigHit: BigInt? = for n in [0 until 1000000000000 by 1000000000] {
+        if n > 2500000000 { break n; }
+      };
+
+      // Drift-free decimal and tiny scientific step ranges
+      let decSteps = 0;
+      let decLast = 0.0;
+      for x in [0.0 to 1.0 by 0.1] {
+        decSteps += 1;
+        decLast = x;
+      }
+
+      let tinySteps = 0;
+      for x in [0.0 to 1e-13 by 1e-14] {
+        tinySteps += 1;
+      }
+
+      // Descending range with continue & closure capture
+      let fns: List<() -> Int> = [];
+      for k in [5 to 1 by -2] {
+        if k == 3 { continue; }
+        fns.push(() => k);
+      }
+      let captured = fns.map(f => f());
+    `);
+
+    expect(vm.getGlobal("firstBig")).toEqual({ kind: "Int", value: 8 });
+    expect(vm.getGlobal("bigHit")).toEqual({ kind: "BigInt", value: 3000000000n });
+    expect(vm.getGlobal("decSteps")).toEqual({ kind: "Int", value: 11 });
+    expect(vm.getGlobal("decLast")).toEqual({ kind: "Double", value: 1.0 });
+    expect(vm.getGlobal("tinySteps")).toEqual({ kind: "Int", value: 11 });
+    expect(vm.getGlobal("captured")).toEqual({
+      kind: "List",
+      elements: [{ kind: "Int", value: 5 }, { kind: "Int", value: 1 }],
+    });
+
+    const asm = disassembleChunk(proto.chunk, proto.name);
+    expect(asm).toContain("ITER_RANGE");
+    expect(asm).not.toContain("BUILD_RANGE");
+  });
+
   it("evaluates match expressions with multi-patterns, signed literals, optionals, and side effects", () => {
     const { vm } = runQED(`
       let code = 2;
@@ -1225,47 +1319,3 @@ describe("VM & Compiler - Pattern Matching", () => {
   });
 });
 
-it("captures a fresh loop variable per iteration while preserving shared state within the same iteration", () => {
-  const { vm } = runQED(`
-      // 1. Basis functions x -> x^k built in a for loop
-      let basis: List<(Double) -> Double> = [];
-      for k in [1 to 4] {
-        basis.push(x => x ** k);
-      }
-      let evals = basis.map(f => f(2.0)); // [2, 4, 8, 16]
-
-      // 2. While loop with local capture, nested closure, and continue
-      let nested: List<() -> () -> Int> = [];
-      let i = 0;
-      while i < 4 {
-        i += 1;
-        if i == 2 { continue; }
-        let snap = i * 10;
-        nested.push(() => () => snap);
-      }
-      let nestedVals = nested.map(outer => outer()()); // [10, 30, 40]
-
-      // 3. Two closures in the same iteration still share their mutable local
-      let pairs: List<(() -> Void, () -> Int)> = [];
-      for base in [10, 100] {
-        let count = base;
-        pairs.push((() => { count += 1; }, () => count));
-      }
-      pairs[0].0();
-      pairs[0].0();
-      pairs[1].0();
-      let p0 = pairs[0].1(); // 12
-      let p1 = pairs[1].1(); // 101
-    `);
-
-  expect(vm.getGlobal("evals")).toEqual({
-    kind: "List",
-    elements: [2, 4, 8, 16].map((v) => ({ kind: "Double", value: v })),
-  });
-  expect(vm.getGlobal("nestedVals")).toEqual({
-    kind: "List",
-    elements: [10, 30, 40].map((v) => ({ kind: "Int", value: v })),
-  });
-  expect(vm.getGlobal("p0")).toEqual({ kind: "Int", value: 12 });
-  expect(vm.getGlobal("p1")).toEqual({ kind: "Int", value: 101 });
-});

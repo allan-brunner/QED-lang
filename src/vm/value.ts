@@ -5,6 +5,24 @@ export interface UpvalueDesc {
   readonly index: number;
 }
 
+export type RangeIteratorState =
+  | {
+    readonly elemKind: "BigInt";
+    cur: bigint;
+    readonly end: bigint;
+    readonly step: bigint;
+    readonly inclusive: boolean;
+  }
+  | {
+    readonly elemKind: "Int" | "Float" | "Double";
+    readonly start: number;
+    readonly end: number;
+    readonly step: number;
+    readonly inclusive: boolean;
+    readonly eps: number;
+    count: number;
+  };
+
 export interface Upvalue {
   locals: QValue[];
   slot: number;
@@ -57,6 +75,7 @@ export type QValue =
   | { readonly kind: "Deque"; readonly elements: QValue[] }
   | { readonly kind: "Heap"; readonly elements: QValue[] }
   | { readonly kind: "Iterator"; readonly items: readonly QValue[]; index: number }
+  | { readonly kind: "RangeIterator"; readonly state: RangeIteratorState }
   | { readonly kind: "Function"; readonly proto: FunctionProto; readonly upvalues: Upvalue[] }
   | { readonly kind: "InoutBox"; value: QValue }
   | { readonly kind: "NativeFunc"; readonly name: string; readonly fn: NativeFn }
