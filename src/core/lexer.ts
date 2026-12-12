@@ -107,6 +107,53 @@ function scan(state: LexerState): TailCall<Token[]> {
       return tailCall(() => scan(emit(state, TokenType.BACKSLASH, "\\")));
     case "±":
       return tailCall(() => scan(emit(state, TokenType.WITHIN, "±")));
+    // Quantifiers, sets & logic
+    case "∀":
+      return tailCall(() => scan(emit(state, TokenType.FOR, "∀")));
+    case "∈":
+      return tailCall(() => scan(emit(state, TokenType.IN, "∈")));
+    case "∉":
+      return tailCall(() => scan(emit(state, TokenType.NOT_IN, "∉")));
+    case "∅":
+      return tailCall(() => scan(emit(state, TokenType.EMPTY_SET, "∅")));
+    case "∪":
+      return tailCall(() => scan(emit(state, TokenType.UNION, "∪")));
+    case "∩":
+      return tailCall(() => scan(emit(state, TokenType.INTER, "∩")));
+    case "∖":
+      return tailCall(() => scan(emit(state, TokenType.BACKSLASH, "∖")));
+    case "∧":
+      return tailCall(() => scan(emit(state, TokenType.AMP_AMP, "∧")));
+    case "∨":
+      return tailCall(() => scan(emit(state, TokenType.PIPE_PIPE, "∨")));
+    case "→":
+      return tailCall(() => scan(emit(state, TokenType.THIN_ARROW, "→")));
+    case "⇒":
+      return tailCall(() => scan(emit(state, TokenType.FAT_ARROW, "⇒")));
+
+    // Comparisons & algebra
+    case "≠":
+      return tailCall(() => scan(emit(state, TokenType.BANG_EQUAL, "≠")));
+    case "≈":
+      return tailCall(() => scan(emit(state, TokenType.TILDE_EQUAL, "≈")));
+    case "≤":
+      return tailCall(() => scan(emit(state, TokenType.LESS_EQUAL, "≤")));
+    case "≥":
+      return tailCall(() => scan(emit(state, TokenType.GREATER_EQUAL, "≥")));
+    case "×":
+      return tailCall(() => scan(emit(state, TokenType.CROSS, "×")));
+    case "·":
+      return tailCall(() => scan(emit(state, TokenType.STAR, "·")));
+    case "√":
+      return tailCall(() => scan(emit(state, TokenType.SQRT, "√")));
+
+    // Blackboard-bold number sets (types)
+    case "ℝ":
+      return tailCall(() => scan(emit(state, TokenType.TYPE_DOUBLE, "ℝ")));
+    case "ℂ":
+      return tailCall(() => scan(emit(state, TokenType.TYPE_COMPLEX, "ℂ")));
+    case "ℤ":
+      return tailCall(() => scan(emit(state, TokenType.TYPE_INT, "ℤ")));
 
     // Multi-characters
     case "+":

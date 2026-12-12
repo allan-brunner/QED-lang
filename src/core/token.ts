@@ -27,6 +27,9 @@ export enum TokenType {
   BANG = "BANG",                   // !
   NOT = "NOT",                     // ¬
   BACKSLASH = "BACKSLASH",         // \
+  SQRT = "SQRT",                   // √
+  NOT_IN = "NOT_IN",               // ∉
+  EMPTY_SET = "EMPTY_SET",         // ∅
 
   // Bitwise operators
   AMP = "AMP",                     // &

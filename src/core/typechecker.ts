@@ -36,7 +36,7 @@ import {
   recordVarRead,
   validateInitOrder,
 } from "./typechecker/init_order.js";
-import { checkBinary, validateOperatorDecl } from "./typechecker/binary.js";
+import { checkBinary, validateOperatorDecl, canonicalOperatorName } from "./typechecker/binary.js";
 import {
   PatternCheckerContext,
   checkPattern,
@@ -626,7 +626,7 @@ export class TypeChecker {
         });
       } else if (member.kind === "FuncDecl") {
         const methodName = member.identifier.lexeme;
-        const methodKey = member.isOperator ? `op$${methodName}` : methodName;
+        const methodKey = member.isOperator ? `op$${canonicalOperatorName(member.identifier)}` : methodName;
         const isStatic = Boolean(member.isStatic);
         const isMutating = Boolean(member.isMutating);
         if (methodName === "init" && (isStatic || isMutating)) {
@@ -732,7 +732,7 @@ export class TypeChecker {
         });
       } else if (member.kind === "FuncDecl") {
         const methodName = member.identifier.lexeme;
-        const methodKey = member.isOperator ? `op$${methodName}` : methodName;
+        const methodKey = member.isOperator ? `op$${canonicalOperatorName(member.identifier)}` : methodName;
         const isStatic = Boolean(member.isStatic);
         if (isStatic && (en.variants.has(methodName) || en.staticFields.has(methodName))) {
           throw new TypeCheckError(`Duplicate static member '${methodName}' in enum '${en.name}'.`, member.identifier);
@@ -1177,7 +1177,7 @@ export class TypeChecker {
     leftExpr?: Expr,
     rightExpr?: Expr
   ): Type | undefined {
-    const direct = this.lookupOperatorOverload(op.lexeme, [left, right], [leftExpr, rightExpr], op);
+    const direct = this.lookupOperatorOverload(canonicalOperatorName(op), [left, right], [leftExpr, rightExpr], op);
     if (direct) {
       this.resolvedOperators.set(expr, {
         ownerName: direct.declaringStruct,
@@ -1207,8 +1207,7 @@ export class TypeChecker {
     operand: Type,
     operandExpr: Expr
   ): Type | undefined {
-    const lexeme = op.type === TokenType.NOT ? "!" : op.lexeme;
-    const found = this.lookupOperatorOverload(lexeme, [operand], [operandExpr], op);
+    const found = this.lookupOperatorOverload(canonicalOperatorName(op), [operand], [operandExpr], op);
     if (!found) return undefined;
     this.resolvedOperators.set(expr, {
       ownerName: found.declaringStruct,
@@ -1733,7 +1732,8 @@ export class TypeChecker {
 
     const visibility: Visibility = isMethod ? (stmt.visibility ?? "public") : "public";
     const inoutParams = this.extractInoutParams(stmt.params);
-    const methodKey = stmt.isOperator ? `op$${name}` : name;
+    const opName = stmt.isOperator ? canonicalOperatorName(stmt.identifier) : name;
+    const methodKey = stmt.isOperator ? `op$${opName}` : name;
     const mangledName =
       isMethod && !stmt.hasParens ? methodKey : mangleFuncName(methodKey, paramTypes, inoutParams);
     this.resolvedNames.set(stmt, mangledName);
@@ -1867,7 +1867,7 @@ export class TypeChecker {
     const checkOpReturn = (ret: Type): void => {
       if (
         stmt.isOperator &&
-        (name === "==" || name === "!=" || name === "~=") &&
+        (opName === "==" || opName === "!=" || opName === "~=") &&
         !(ret.kind === "Primitive" && ret.name === "Boolean")
       ) {
         throw new TypeCheckError(
@@ -2757,6 +2757,14 @@ export class TypeChecker {
       case "SetLit": {
         const target = unwrapOptional(expected);
         const expectedElem = target?.kind === "Set" ? target.element : undefined;
+
+        if (expr.elements.length === 0) {
+          if (expectedElem) return { kind: "Set", element: expectedElem };
+          throw new TypeCheckError(
+            "Cannot infer element type of empty set '∅'; add a type annotation.",
+            expr.token
+          );
+        }
 
         const element = this.checkHomogeneousElements(expr.elements, expectedElem, "Set", expr.token);
         return { kind: "Set", element };
@@ -4069,7 +4077,9 @@ export class TypeChecker {
           throw new TypeCheckError(`Unknown type '${node.name.lexeme}'.`, node.name);
       }
       if (node.name.type !== TokenType.IDENT) {
-        const typeDoc = BUILTIN_TYPE_DOCS.get(node.name.lexeme);
+        const typeDoc =
+          BUILTIN_TYPE_DOCS.get(node.name.lexeme) ??
+          BUILTIN_TYPE_DOCS.get(typeToString(base));
         if (typeDoc) {
           this.recordHover(node.name, "type", `type ${typeToString(base)}`, typeDoc);
         }

@@ -1207,7 +1207,7 @@ export class Parser {
     // Implicit multiplication: 3b, 4i2, 2π, 2(x + 1)
     if (
       (left.kind === "IntLit" || left.kind === "FloatLit" || left.kind === "ComplexLit") &&
-      (first.type === TokenType.IDENT || first.type === TokenType.LEFT_PAREN) &&
+      (first.type === TokenType.IDENT || first.type === TokenType.LEFT_PAREN || first.type === TokenType.SQRT) &&
       this.isAdjacent(left.token, first)
     ) {
       return {
@@ -1226,7 +1226,10 @@ export class Parser {
       case TokenType.BANG_EQUAL:
       case TokenType.TILDE_EQUAL:
         return { token: first, tokenCount: 1, prec: Precedence.EQUALITY };
+      case TokenType.LESS_EQUAL:
+      case TokenType.GREATER_EQUAL:
       case TokenType.IN:
+      case TokenType.NOT_IN:
         return { token: first, tokenCount: 1, prec: Precedence.ORDER };
       case TokenType.PIPE:
         return { token: first, tokenCount: 1, prec: Precedence.BITWISE_OR };
@@ -1271,6 +1274,17 @@ export class Parser {
         const withinToken = this.previous();
         const tolerance = this.parsePrecedence(Precedence.ORDER);
         left = { kind: "ApproxEqual", left, operator: op.token, right, withinToken, tolerance };
+      } else if (op.token.type === TokenType.NOT_IN) {
+        left = {
+          kind: "Unary",
+          operator: { ...op.token, type: TokenType.NOT, lexeme: "¬" },
+          operand: {
+            kind: "Binary",
+            left,
+            operator: { ...op.token, type: TokenType.IN, lexeme: "in" },
+            right,
+          },
+        };
       } else {
         left = { kind: "Binary", left, operator: op.token, right };
       }
@@ -1294,6 +1308,16 @@ export class Parser {
       return { kind: "Update", operator, target, prefix: true };
     }
 
+    if (this.match(TokenType.SQRT)) {
+      const tok = this.previous();
+      const operand = this.parsePrecedence(Precedence.UNARY);
+      return {
+        kind: "MemberAccess",
+        object: operand,
+        name: { ...tok, type: TokenType.IDENT, lexeme: "sqrt" },
+      };
+    }
+
     return this.parsePostfix();
   }
 
@@ -1304,6 +1328,9 @@ export class Parser {
       if (this.breaksAfterBlock(expr)) break;
       if (this.match(TokenType.BANG)) {
         expr = { kind: "PostfixUnary", operator: this.previous(), operand: expr };
+
+      } else if (this.match(TokenType.EMPTY_SET)) {
+        return { kind: "SetLit", elements: [], token: this.previous() };
 
       } else if (this.match(TokenType.DOT)) {
         if (this.match(TokenType.INT_LIT)) {
@@ -1714,6 +1741,10 @@ export class Parser {
     if (this.match(TokenType.NONE)) {
       const token = this.previous();
       return { kind: "NoneLit", token };
+    }
+
+    if (this.match(TokenType.EMPTY_SET)) {
+      return { kind: "SetLit", elements: [], token: this.previous() };
     }
 
     if (this.match(

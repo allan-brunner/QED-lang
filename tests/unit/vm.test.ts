@@ -97,6 +97,72 @@ describe("VM & Compiler - arithmetic, io, runtime errors", () => {
     expect(() => runQED(`let x = 1 ~= 1 within -0.1;`)).toThrow(/non-negative/);
   });
 
+  it("supports Unicode math operator aliases including loops, tolerance, and operator overloads", () => {
+    const { vm } = runQED(`
+      struct Scalar {
+        public const v: Double;
+        func init(v: Double) { this.v = v; }
+        static func ==(a: Scalar, b: Scalar): Boolean => a.v == b.v;
+        static func <=(a: Scalar, b: Scalar): Boolean => a.v <= b.v;
+        static func ~=(a: Scalar, b: Scalar): Boolean => a.v ≈ b.v;
+        static func *(a: Scalar, b: Scalar): Scalar => Scalar(a.v * b.v);
+      }
+
+      let a = 3 ≤ 3 && 5 ≥ 4 && 2 ≠ 3;
+      let b = 2.0001 ≈ 2.0 ± 1e-3;
+      let dot = <1, 2, 3> · <4, 5, 6>;
+      let cp = <1, 0, 0> × <0, 1, 0>;
+      let s = ({1, 2} ∪ {2, 3}) ∖ {1};
+      let interCheck = ({1, 2, 3} ∩ {2, 3, 4}) == {2, 3};
+      let mem = 3 ∈ s;
+
+      let loopSum = 0;
+      for x ∈ [1 to 4] { loopSum += x; }
+
+      let s1 = Scalar(2.0);
+      let s2 = Scalar(3.0);
+      let ovCheck = (s1 ≤ s2) && (s1 ≠ s2) && ((s1 · s2) ≈ Scalar(6.0));
+    `);
+
+    expect(vm.getGlobal("a")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("b")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("dot")).toEqual({ kind: "Int", value: 32 });
+    expect(vm.getGlobal("cp")).toEqual({
+      kind: "Vector",
+      data: [{ kind: "Int", value: 0 }, { kind: "Int", value: 0 }, { kind: "Int", value: 1 }],
+    });
+    expect(vm.getGlobal("interCheck")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("mem")).toEqual({ kind: "Boolean", value: true });
+    expect(vm.getGlobal("loopSum")).toEqual({ kind: "Int", value: 10 });
+    expect(vm.getGlobal("ovCheck")).toEqual({ kind: "Boolean", value: true });
+  });
+
+  it("supports formal mathematical notation (∀, ∈, ∉, ∅, ∧, ∨, →, ⇒, √, ℝ, ℂ, ℤ)", () => {
+    const { vm } = runQED(`
+      func norm2(x: ℝ, y: ℝ): ℝ ⇒ √(x ** 2 + y ** 2);
+      const apply: ((ℝ) → ℝ, ℝ) → ℝ = (f, x) ⇒ f(x);
+
+      let n = norm2(3.0, 4.0);
+      let twoRoot = 2√9;
+      let cRoot: ℂ = √(-4 + 0i);
+      let sq = apply(x ⇒ x ** 2, 5.0);
+
+      let evens: Set<ℤ> = ∅;
+      ∀ k ∈ [1 to 6] {
+        if k % 2 == 0 ∧ k ∉ evens {
+          evens.add(k);
+        }
+      }
+      let check = (4 ∈ evens) ∧ (5 ∉ evens) ∧ (¬false ∨ false);
+    `);
+
+    expect(vm.getGlobal("n")).toEqual({ kind: "Double", value: 5 });
+    expect(vm.getGlobal("twoRoot")).toEqual({ kind: "Double", value: 6 });
+    expect(vm.getGlobal("cRoot")).toEqual({ kind: "Complex", re: 0, im: 2 });
+    expect(vm.getGlobal("sq")).toEqual({ kind: "Double", value: 25 });
+    expect(vm.getGlobal("check")).toEqual({ kind: "Boolean", value: true });
+  });
+
   it("supports io.println, string properties, reassignment, and disassembly", () => {
     const { output, proto } = runQED(`
       import "io";
