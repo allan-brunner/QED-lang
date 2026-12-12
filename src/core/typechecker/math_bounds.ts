@@ -13,6 +13,36 @@ function isRealExpr(expr: Expr, exprTypes: ReadonlyMap<Expr, Type>): boolean {
   return t !== undefined && isOrderedNumeric(t);
 }
 
+function extractRealLiteral(raw: Expr): number | undefined {
+  const expr = unwrapGrouping(raw);
+  if (expr.kind === "IntLit") return Number(expr.value);
+  if (expr.kind === "FloatLit") return expr.value;
+  if (expr.kind === "Unary") {
+    const inner = extractRealLiteral(expr.operand);
+    if (inner === undefined) return undefined;
+    if (expr.operator.type === TokenType.MINUS) return -inner;
+    if (expr.operator.type === TokenType.PLUS) return inner;
+  }
+  return undefined;
+}
+
+export function isGuaranteedInUnitInterval(raw: Expr): boolean {
+  const expr = unwrapGrouping(raw);
+  const lit = extractRealLiteral(expr);
+  if (lit !== undefined) return lit >= -1 && lit <= 1;
+  if (
+    expr.kind === "FunctionCall" &&
+    expr.object.kind === "Identifier" &&
+    expr.object.name === "clamp" &&
+    expr.args.length === 3
+  ) {
+    const lo = extractRealLiteral(expr.args[1]);
+    const hi = extractRealLiteral(expr.args[2]);
+    return lo !== undefined && hi !== undefined && lo >= -1 && hi <= 1 && lo <= hi;
+  }
+  return false;
+}
+
 /**
  * Soundly proves that a real numeric expression evaluates to a value >= 0
  */
@@ -212,6 +242,24 @@ export function isProvablySafeBuiltinCall(
       if (args.length !== 2) return false;
       const rhs = unwrapGrouping(args[1]);
       return rhs.kind === "IntLit" && rhs.value !== 0n;
+    }
+    case "ln":
+    case "log10":
+    case "log2":
+      return args.length === 1 && isGuaranteedPositive(args[0], exprTypes);
+    case "log": {
+      if (args.length !== 2 || !isGuaranteedPositive(args[0], exprTypes)) return false;
+      const base = extractRealLiteral(args[1]);
+      return base !== undefined && base > 0 && base !== 1;
+    }
+    case "asin":
+    case "acos":
+      return args.length === 1 && isGuaranteedInUnitInterval(args[0]);
+    case "clamp": {
+      if (args.length !== 3) return false;
+      const lo = extractRealLiteral(args[1]);
+      const hi = extractRealLiteral(args[2]);
+      return lo !== undefined && hi !== undefined && lo <= hi;
     }
     default:
       return false;

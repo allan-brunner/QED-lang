@@ -485,8 +485,26 @@ export function loadBuiltinModule(
       globals.set("sin", u1("sin", Math.sin));
       globals.set("cos", u1("cos", Math.cos));
       globals.set("tan", u1("tan", Math.tan));
-      globals.set("asin", u1("asin", Math.asin));
-      globals.set("acos", u1("acos", Math.acos));
+
+      const checkedLog = (fnName: string, f: (x: number) => number) =>
+        native(fnName, (args, callLoc) => {
+          const x = numArg(args[0], callLoc);
+          if (!(x > 0)) {
+            throw new RuntimeError(`${fnName}(${x}) is undefined for x <= 0.`, callLoc, "MathError");
+          }
+          return V.double(f(x));
+        });
+
+      const checkedArc = (fnName: string, f: (x: number) => number) =>
+        native(fnName, (args, callLoc) => {
+          const x = numArg(args[0], callLoc);
+          if (!(x >= -1 && x <= 1)) {
+            throw new RuntimeError(`${fnName}(${x}) requires input in [-1, 1].`, callLoc, "MathError");
+          }
+          return V.double(f(x));
+        });
+      globals.set("asin", checkedArc("asin", Math.asin));
+      globals.set("acos", checkedArc("acos", Math.acos));
       globals.set("atan", u1("atan", Math.atan));
       globals.set("atan2", native("atan2", (args, callLoc) => V.double(Math.atan2(numArg(args[0], callLoc), numArg(args[1], callLoc)))));
       globals.set("sinh", u1("sinh", Math.sinh));
@@ -494,13 +512,13 @@ export function loadBuiltinModule(
       globals.set("tanh", u1("tanh", Math.tanh));
 
       globals.set("exp", u1("exp", Math.exp));
-      globals.set("ln", u1("ln", Math.log));
-      globals.set("log10", u1("log10", Math.log10));
-      globals.set("log2", u1("log2", Math.log2));
+      globals.set("ln", checkedLog("ln", Math.log));
+      globals.set("log10", checkedLog("log10", Math.log10));
+      globals.set("log2", checkedLog("log2", Math.log2));
       globals.set("log", native("log", (args, callLoc) => {
         const x = numArg(args[0], callLoc);
         const base = numArg(args[1], callLoc);
-        if (x <= 0 || base <= 0 || base === 1) {
+        if (!(x > 0) || !(base > 0) || base === 1) {
           throw new RuntimeError(`Invalid arguments to log(${x}, ${base}).`, callLoc, "MathError");
         }
         return V.double(Math.log(x) / Math.log(base));
