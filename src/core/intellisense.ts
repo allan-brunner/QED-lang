@@ -11,6 +11,7 @@ import { SymbolEntry } from "./scope.js";
 import {
   CompletionProbe,
   TypeChecker,
+  HoverEntry,
 } from "./typechecker.js";
 
 function isInsideCommentOrString(beforeCursor: string): boolean {
@@ -47,6 +48,25 @@ function runChecker(
   return checker;
 }
 
+export function findHover(
+  entries: readonly HoverEntry[],
+  line: number,
+  col: number
+): HoverResult | null {
+  let best: HoverEntry | null = null;
+  for (const entry of entries) {
+    if (
+      entry.line === line &&
+      col >= entry.column &&
+      col < entry.column + entry.length &&
+      (!best || entry.length < best.length)
+    ) {
+      best = entry;
+    }
+  }
+  return best;
+}
+
 export function getHover(
   source: string,
   line: number,
@@ -55,17 +75,7 @@ export function getHover(
 ): HoverResult | null {
   const checker = runChecker(source, options, { collectIntelliSense: true });
   if (!checker) return null;
-
-  const matches = checker.hoverEntries.filter(
-    (entry) =>
-      entry.line === line &&
-      col >= entry.column &&
-      col < entry.column + entry.length
-  );
-
-  if (matches.length === 0) return null;
-  matches.sort((a, b) => a.length - b.length);
-  return matches[0];
+  return findHover(checker.hoverEntries, line, col);
 }
 
 export function getCompletions(
