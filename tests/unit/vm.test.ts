@@ -8,7 +8,7 @@ import { Parser } from "../../src/core/parser.js";
 
 function runQED(code: string) {
   const analysis = analyze(code);
-  expect(analysis.diagnostics).toEqual([]);
+  expect(analysis.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
   const proto = new Compiler().compileProgram(analysis.ast, false, analysis);
   const output: string[] = [];
   const vm = new VM({ stdout: (line) => output.push(line) });
@@ -67,6 +67,17 @@ describe("VM & Compiler - arithmetic, io, runtime errors", () => {
     expect(vm.getGlobal("b")).toEqual({ kind: "Boolean", value: true });
     expect(vm.getGlobal("c")).toEqual({ kind: "Boolean", value: true });
     expect(vm.getGlobal("d")).toEqual({ kind: "Boolean", value: true });
+  });
+
+  it("warns on exact floating-point equality while allowing zero guards and keeping analysis.ok true", () => {
+    const warnRes = analyze(`let bad = 0.1 + 0.2 == 0.3;`);
+    expect(warnRes.ok).toBe(true);
+    expect(warnRes.diagnostics).toHaveLength(1);
+    expect(warnRes.diagnostics[0].severity).toBe("warning");
+    expect(warnRes.diagnostics[0].message).toMatch(/floating-point/);
+
+    const zeroGuard = analyze(`let x = 1.5; let z = x == 0.0;`);
+    expect(zeroGuard.diagnostics).toEqual([]);
   });
 
   it("supports dynamic tolerance on ~= with 'within' and '±'", () => {

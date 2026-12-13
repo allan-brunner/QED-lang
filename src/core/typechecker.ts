@@ -181,6 +181,28 @@ export class TypeChecker {
     );
   }
 
+  private warn(message: string, token: Token): void {
+    this.diagnostics.push({
+      ...new TypeCheckError(message, token).toDiagnostic(),
+      severity: "warning",
+    });
+  }
+
+  private isZeroLiteral(expr: Expr): boolean {
+    let cur = expr;
+    while (cur.kind === "Grouping") cur = cur.expr;
+    if (
+      cur.kind === "Unary" &&
+      (cur.operator.type === TokenType.PLUS || cur.operator.type === TokenType.MINUS)
+    ) {
+      return this.isZeroLiteral(cur.operand);
+    }
+    return (
+      (cur.kind === "IntLit" && cur.value === 0n) ||
+      (cur.kind === "FloatLit" && cur.value === 0)
+    );
+  }
+
   private visPrefix(v: Visibility): string {
     return v === "public" ? "" : `${v} `;
   }
@@ -3481,6 +3503,23 @@ export class TypeChecker {
         const right = this.checkExpr(expr.right);
         const custom = this.resolveBinaryOperator(expr, expr.operator, left, right, expr.left, expr.right);
         if (custom) return custom;
+        if (
+          (expr.operator.type === TokenType.EQUAL_EQUAL || expr.operator.type === TokenType.BANG_EQUAL) &&
+          !this.isZeroLiteral(expr.left) &&
+          !this.isZeroLiteral(expr.right)
+        ) {
+          const isFloatBased = (t: Type): boolean =>
+            (t.kind === "Primitive" && (t.name === "Float" || t.name === "Double")) ||
+            ((t.kind === "Vector" || t.kind === "Matrix") &&
+              t.element.kind === "Primitive" &&
+              (t.element.name === "Float" || t.element.name === "Double"));
+          if (isFloatBased(left) || isFloatBased(right)) {
+            this.warn(
+              `Exact '${expr.operator.lexeme}' on floating-point values can fail due to rounding; consider '~=' (or '≈').`,
+              expr.operator
+            );
+          }
+        }
         return checkBinary(expr.operator, left, right, this.conformsTo);
       }
 
