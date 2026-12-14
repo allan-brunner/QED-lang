@@ -1,6 +1,6 @@
 import { Expr, MatchArm, Pattern, TypeNode, Visibility } from "../ast.js";
 import { TypeCheckError } from "../diagnostics.js";
-import { FuncOverload } from "../scope.js";
+import { FuncOverload, DefinitionLocation } from "../scope.js";
 import { Token } from "../token.js";
 import {
   Type,
@@ -38,7 +38,7 @@ export interface PatternCheckerContext {
   ) => void;
   readonly visPrefix: (v: Visibility) => string;
   readonly formatOverloadSig: (name: string, ov: FuncOverload, prefix?: string) => string;
-  readonly recordHover: (token: Token, kind: SymbolKind, signature: string, doc?: string) => void;
+  readonly recordHover: (token: Token, kind: SymbolKind, signature: string, doc?: string, definition?: DefinitionLocation) => void;
   readonly recordThrownError: (errType: Type, token: Token) => void;
 }
 
@@ -159,7 +159,7 @@ export function checkPattern(
           );
         }
         const trStr = st.directTraits.length > 0 ? ` : ${st.directTraits.join(", ")}` : "";
-        ctx.recordHover(pat.typeName, "struct", `struct ${st.name}${trStr}`, st.doc);
+        ctx.recordHover(pat.typeName, "struct", `struct ${st.name}${trStr}`, st.doc, st.definition);
       } else if (tr) {
         const ok =
           subjectType.kind === "Trait" ||
@@ -171,7 +171,7 @@ export function checkPattern(
             pat.typeName
           );
         }
-        ctx.recordHover(pat.typeName, "trait", `trait ${tr.name}`, tr.doc);
+        ctx.recordHover(pat.typeName, "trait", `trait ${tr.name}`, tr.doc, tr.definition);
       }
 
       const seen = new Set<string>();
@@ -202,7 +202,8 @@ export function checkPattern(
               fp.field,
               "field",
               `${ctx.visPrefix(field.getVisibility)}${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`,
-              field.doc
+              field.doc,
+              field.definition
             );
           } else {
             const getter = (st.methods.get(prop) ?? []).find((m) => !m.hasParens && !m.isMutating);
@@ -216,7 +217,7 @@ export function checkPattern(
               }
               if (getter.throwsType) ctx.recordThrownError(getter.throwsType, fp.field);
               fieldType = getter.returnType;
-              ctx.recordHover(fp.field, "method", ctx.formatOverloadSig(`${st.name}.${prop}`, getter), getter.doc);
+              ctx.recordHover(fp.field, "method", ctx.formatOverloadSig(`${st.name}.${prop}`, getter), getter.doc, getter.definition);
             }
           }
         } else if (tr) {
@@ -224,7 +225,7 @@ export function checkPattern(
           if (getter) {
             if (getter.throwsType) ctx.recordThrownError(getter.throwsType, fp.field);
             fieldType = getter.returnType!;
-            ctx.recordHover(fp.field, "method", ctx.formatOverloadSig(`${tr.name}.${prop}`, getter), getter.doc);
+            ctx.recordHover(fp.field, "method", ctx.formatOverloadSig(`${tr.name}.${prop}`, getter), getter.doc, getter.definition);
           }
         }
 
@@ -276,8 +277,8 @@ export function checkPattern(
           pat.variant
         );
       }
-      ctx.recordHover(pat.enumName, "enum", `enum ${en.name}`, en.doc);
-      ctx.recordHover(pat.variant, "field", `${en.name}.${varName}`, variant.doc);
+      ctx.recordHover(pat.enumName, "enum", `enum ${en.name}`, en.doc, en.definition);
+      ctx.recordHover(pat.variant, "field", `${en.name}.${varName}`, variant.doc, variant.definition);
 
       const seen = new Set<string>();
       for (const fp of pat.fields) {
@@ -294,7 +295,11 @@ export function checkPattern(
         if (!fInfo) {
           throw new TypeCheckError(`Variant '${enumName}.${varName}' has no field '${prop}'.`, fp.field);
         }
-        ctx.recordHover(fp.field, "field", `${enumName}.${varName}.${prop}: ${typeToString(fInfo.type)}`);
+        ctx.recordHover(fp.field, "field", `${enumName}.${varName}.${prop}: ${typeToString(fInfo.type)}`, undefined, {
+          ...(en.definition?.file ? { file: en.definition.file } : {}),
+          line: fInfo.token.line,
+          column: fInfo.token.column,
+        });
         checkPattern(ctx, fp.pattern, fInfo.type, bindings, inOrPat);
       }
       return;

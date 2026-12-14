@@ -1,6 +1,6 @@
 import { Stmt, Expr, Visibility } from "../ast.js";
 import { Diagnostic } from "../diagnostics.js";
-import { SymbolEntry, FuncOverload, Scope } from "../scope.js";
+import { SymbolEntry, FuncOverload, Scope, DefinitionLocation } from "../scope.js";
 import { Token, TokenType } from "../token.js";
 import { mangleFuncName, NumericPrimitiveName, Type, Types } from "../types.js";
 
@@ -34,6 +34,7 @@ export interface TypeCheckerOptions {
   readonly loadingModules?: Set<string>;
   readonly collectIntelliSense?: boolean;
   readonly completionProbe?: string;
+  readonly file?: string;
 }
 
 export type SymbolKind =
@@ -48,6 +49,7 @@ export interface HoverEntry {
   readonly kind: SymbolKind;
   readonly signature: string;
   readonly doc?: string;
+  readonly definition?: DefinitionLocation;
 }
 
 
@@ -76,6 +78,7 @@ export interface FieldInfo {
   readonly token: Token;
   readonly declOrder: number;
   readonly doc?: string;
+  readonly definition?: DefinitionLocation;
 }
 
 export interface MethodInfo extends FuncOverload {
@@ -95,6 +98,7 @@ export interface StructInfo {
   readonly staticFields: Map<string, FieldInfo>;
   readonly methods: Map<string, MethodInfo[]>;
   readonly staticMethods: Map<string, MethodInfo[]>;
+  readonly definition?: DefinitionLocation;
 }
 
 export interface TraitInfo {
@@ -103,6 +107,7 @@ export interface TraitInfo {
   readonly allParents: Set<string>;
   readonly doc?: string;
   readonly methods: Map<string, MethodInfo[]>;
+  readonly definition?: DefinitionLocation;
 }
 
 export interface EnumVariantInfo {
@@ -111,6 +116,7 @@ export interface EnumVariantInfo {
   readonly fields: Map<string, { readonly type: Type; readonly token: Token }>;
   readonly token: Token;
   readonly doc?: string;
+  readonly definition?: DefinitionLocation;
 }
 
 export interface EnumInfo {
@@ -122,6 +128,7 @@ export interface EnumInfo {
   readonly staticFields: Map<string, FieldInfo>;
   readonly methods: Map<string, MethodInfo[]>;
   readonly staticMethods: Map<string, MethodInfo[]>;
+  readonly definition?: DefinitionLocation;
 }
 
 export interface InitTracker {

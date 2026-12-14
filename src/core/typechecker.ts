@@ -1,6 +1,6 @@
 import { Expr, Stmt, TypeNode, AssignTarget, Visibility, Pattern, MatchArm, DestructTarget } from "./ast.js";
 import { Token, TokenType } from "./token.js";
-import { FuncOverload, Scope, SymbolEntry } from "./scope.js";
+import { FuncOverload, Scope, SymbolEntry, DefinitionLocation } from "./scope.js";
 import {
   Type, Types, commonType, inoutModesEqual, isAssignable, isThrowsCompatible,
   isInteger, isNumeric, isOrdered, isOrderedNumeric, mangleFuncName, optionalOf,
@@ -62,6 +62,7 @@ export class TypeChecker {
   private readonly structs = new Map<string, StructInfo>();
   private readonly traits = new Map<string, TraitInfo>();
   private readonly enums = new Map<string, EnumInfo>();
+  private readonly currentFile?: string;
   private currentStruct?: StructInfo;
   private currentEnum?: EnumInfo;
   private inMutatingMethod = false;
@@ -106,7 +107,7 @@ export class TypeChecker {
       assertMemberAccessible: (v, d, k, n, tok) => this.assertMemberAccessible(v, d, k, n, tok),
       visPrefix: (v) => this.visPrefix(v),
       formatOverloadSig: (n, ov, pre) => this.formatOverloadSig(n, ov, pre),
-      recordHover: (tok, k, sig, doc) => this.recordHover(tok, k, sig, doc),
+      recordHover: (tok, k, sig, doc, def) => this.recordHover(tok, k, sig, doc, def),
       recordThrownError: (err, tok) => this.recordThrownError(err, tok),
     };
   }
@@ -188,6 +189,14 @@ export class TypeChecker {
     });
   }
 
+  private defLoc(token: Token): DefinitionLocation {
+    return {
+      ...(this.currentFile ? { file: this.currentFile } : {}),
+      line: token.line,
+      column: token.column,
+    };
+  }
+
   private isZeroLiteral(expr: Expr): boolean {
     let cur = expr;
     while (cur.kind === "Grouping") cur = cur.expr;
@@ -266,7 +275,8 @@ export class TypeChecker {
         target.token,
         entry.isInout ? "parameter" : "variable",
         `${entry.isInout ? "inout" : "let"} ${target.name}: ${typeToString(entry.type)}`,
-        entry.doc
+        entry.doc,
+        entry.definition,
       );
       return entry.type;
     }
@@ -347,7 +357,7 @@ export class TypeChecker {
 
       case "DestructIdent": {
         const name = target.name.lexeme;
-        if (!this.scope.define(name, { type, isConst })) {
+        if (!this.scope.define(name, { type, isConst, definition: this.defLoc(target.name) })) {
           throw new TypeCheckError(`Variable '${name}' is already declared in this scope.`, target.name);
         }
         if (tracker) {
@@ -357,7 +367,7 @@ export class TypeChecker {
         this.recordHover(
           target.name,
           isConst ? "const" : "variable",
-          `${isConst ? "const" : "let"} ${name}: ${typeToString(type)}`
+          `${isConst ? "const" : "let"} ${name}: ${typeToString(type)}`,
         );
         return;
       }
@@ -389,6 +399,7 @@ export class TypeChecker {
     this.loadingModules = options.loadingModules ?? new Set();
     this.collectIntelliSense = options.collectIntelliSense ?? false;
     this.completionProbe = options.completionProbe;
+    this.currentFile = options.file;
     for (const [name, info] of BUILTIN_ERRORS.traits) this.traits.set(name, info);
     for (const [name, info] of BUILTIN_ERRORS.structs) this.structs.set(name, info);
   }
@@ -419,6 +430,7 @@ export class TypeChecker {
             allParents: new Set(),
             doc: stmt.docComment,
             methods: new Map(),
+            definition: this.defLoc(stmt.identifier),
           });
         });
       } else if (stmt.kind === "StructDecl") {
@@ -436,6 +448,7 @@ export class TypeChecker {
             staticFields: new Map(),
             methods: new Map(),
             staticMethods: new Map(),
+            definition: this.defLoc(stmt.identifier),
           });
         });
       } else if (stmt.kind === "EnumDecl") {
@@ -453,6 +466,7 @@ export class TypeChecker {
             staticFields: new Map(),
             methods: new Map(),
             staticMethods: new Map(),
+            definition: this.defLoc(stmt.identifier),
           });
         })
       }
@@ -514,7 +528,7 @@ export class TypeChecker {
         throw new TypeCheckError(`Parent trait '${pName}' is not defined.`, parentTok);
       }
       tr.parents.push(pName);
-      this.recordHover(parentTok, "trait", `trait ${parent.name}`, parent.doc);
+      this.recordHover(parentTok, "trait", `trait ${parent.name}`, parent.doc, parent.definition);
     }
   }
 
@@ -553,7 +567,7 @@ export class TypeChecker {
       st.directTraits.push(tName);
       st.traits.add(tName);
       for (const anc of tr.allParents) st.traits.add(anc);
-      this.recordHover(tok, "trait", `trait ${tr.name}`, tr.doc);
+      this.recordHover(tok, "trait", `trait ${tr.name}`, tr.doc, tr.definition);
     }
   }
 
@@ -571,7 +585,7 @@ export class TypeChecker {
       en.directTraits.push(tName);
       en.traits.add(tName);
       for (const anc of tr.allParents) en.traits.add(anc);
-      this.recordHover(tok, "trait", `trait ${tr.name}`, tr.doc);
+      this.recordHover(tok, "trait", `trait ${tr.name}`, tr.doc, tr.definition);
     }
   }
 
@@ -615,6 +629,7 @@ export class TypeChecker {
         declaringStruct: tr.name,
         token: sig.identifier,
         doc: sig.docComment,
+        definition: this.defLoc(sig.identifier),
       });
       tr.methods.set(name, list);
     });
@@ -645,6 +660,7 @@ export class TypeChecker {
           token: member.name,
           doc: member.docComment,
           declOrder: idx,
+          definition: this.defLoc(member.name),
         });
       } else if (member.kind === "FuncDecl") {
         const methodName = member.identifier.lexeme;
@@ -706,6 +722,7 @@ export class TypeChecker {
           declaringStruct: st.name,
           token: member.identifier,
           doc: member.docComment,
+          definition: this.defLoc(member.identifier),
         });
         targetMethods.set(methodKey, list);
       }
@@ -728,7 +745,7 @@ export class TypeChecker {
         }
         fields.set(fName, { type: this.resolveTypeNode(f.typeAnnotation), token: f.name });
       }
-      en.variants.set(vName, { name: vName, hasFields: v.hasFields, fields, token: v.name, doc: v.docComment });
+      en.variants.set(vName, { name: vName, hasFields: v.hasFields, fields, token: v.name, doc: v.docComment, definition: this.defLoc(v.name) });
     });
 
     for (let idx = 0; idx < stmt.members.length; idx++) this.capture(() => {
@@ -751,6 +768,7 @@ export class TypeChecker {
           token: member.name,
           doc: member.docComment,
           declOrder: idx,
+          definition: this.defLoc(member.name),
         });
       } else if (member.kind === "FuncDecl") {
         const methodName = member.identifier.lexeme;
@@ -800,6 +818,7 @@ export class TypeChecker {
           declaringStruct: en.name,
           token: member.identifier,
           doc: member.docComment,
+          definition: this.defLoc(member.identifier),
         });
         targetMethods.set(methodKey, list);
       }
@@ -986,6 +1005,7 @@ export class TypeChecker {
       throw new TypeCheckError(`Circular import detected involving '${importPath}'.`, stmt.path);
     }
 
+    let resolvedFile: string | undefined;
     let exports = this.moduleCache.get(importPath);
     if (!exports) {
       const loaded = this.moduleLoader(importPath);
@@ -993,7 +1013,7 @@ export class TypeChecker {
         throw new TypeCheckError(`Cannot resolve module '${importPath}'.`, stmt.path);
       }
 
-      const resolvedFile = loaded.file ?? importPath;
+      resolvedFile = loaded.file ?? importPath;
       const loadDiags = loaded.diagnostics ?? [];
       for (const d of loadDiags) {
         this.diagnostics.push(d.file ? d : { ...d, file: resolvedFile });
@@ -1005,6 +1025,7 @@ export class TypeChecker {
           moduleLoader: this.moduleLoader,
           moduleCache: this.moduleCache,
           loadingModules: this.loadingModules,
+          file: resolvedFile,
         });
         const childDiags = child.checkProgram(loaded.stmts);
         for (const d of childDiags) {
@@ -1118,6 +1139,22 @@ export class TypeChecker {
         stmt.path
       );
     }
+
+    const targetFile =
+      resolvedFile ??
+      [...exports.structs.values()].find((s) => s.definition?.file)?.definition?.file ??
+      [...exports.enums.values()].find((e) => e.definition?.file)?.definition?.file ??
+      [...exports.traits.values()].find((t) => t.definition?.file)?.definition?.file ??
+      [...exports.symbols.values()].find((s) => s.definition?.file)?.definition?.file ??
+      (importPath.endsWith(".qed") ? importPath : `${importPath}.qed`);
+
+    this.recordHover(
+      stmt.path,
+      "module",
+      `import "${importPath}"`,
+      `Local QED module \`${targetFile}\`.`,
+      { file: targetFile, line: 1, column: 1 }
+    );
   }
 
   private lookupOperatorOverload(
@@ -1186,7 +1223,8 @@ export class TypeChecker {
       opToken,
       "method",
       this.formatOverloadSig(`${chosen.declaringStruct}.${opLexeme}`, chosen, "static func "),
-      chosen.doc
+      chosen.doc,
+      chosen.definition
     );
     return chosen;
   }
@@ -1316,6 +1354,7 @@ export class TypeChecker {
       hasParens,
       mangledName,
       doc: stmt.docComment,
+      definition: this.defLoc(stmt.identifier),
     };
     const existing = this.scope.lookupOwn(name);
 
@@ -1328,7 +1367,7 @@ export class TypeChecker {
         throwsType,
         hasParens,
       };
-      this.scope.define(name, { type: fnType, isConst: true, overloads: [overload], doc: stmt.docComment });
+      this.scope.define(name, { type: fnType, isConst: true, overloads: [overload], doc: stmt.docComment, definition: this.defLoc(stmt.identifier) });
       return;
     }
 
@@ -1370,7 +1409,7 @@ export class TypeChecker {
         }
         if (initType === undefined) {
           if (expected || this.collectIntelliSense || this.completionProbe) {
-            this.scope.define(stmt.name.lexeme, { type: expected ?? Types.Any, isConst: stmt.isConst, doc: stmt.docComment });
+            this.scope.define(stmt.name.lexeme, { type: expected ?? Types.Any, isConst: stmt.isConst, doc: stmt.docComment, definition: this.defLoc(stmt.name) });
           }
           return;
         }
@@ -1391,7 +1430,7 @@ export class TypeChecker {
         }
 
         const varType = expected ?? initType;
-        if (!this.scope.define(stmt.name.lexeme, { type: varType, isConst: stmt.isConst, doc: stmt.docComment })) {
+        if (!this.scope.define(stmt.name.lexeme, { type: varType, isConst: stmt.isConst, doc: stmt.docComment, definition: this.defLoc(stmt.name) })) {
           throw new TypeCheckError(`Variable '${stmt.name.lexeme}' is already declared in this scope.`, stmt.name);
         }
         const activeTracker = findInitTracker(this.initStack, this.scope);
@@ -1596,6 +1635,7 @@ export class TypeChecker {
                     token: member.name,
                     declOrder: idx,
                     doc: member.docComment,
+                    definition: this.defLoc(member.name),
                   });
                   const staticStr = member.isStatic ? "static " : "";
                   this.recordHover(
@@ -1688,6 +1728,7 @@ export class TypeChecker {
                     token: member.name,
                     declOrder: idx,
                     doc: member.docComment,
+                    definition: this.defLoc(member.name),
                   });
                   this.recordHover(
                     member.name,
@@ -1831,6 +1872,7 @@ export class TypeChecker {
             type: paramTypes[i],
             isConst: !isInout,
             ...(isInout ? { isInout: true } : {}),
+            definition: this.defLoc(param.name),
           })
         ) {
           throw new TypeCheckError(`Duplicate parameter '${param.name.lexeme}'.`, param.name);
@@ -1970,7 +2012,7 @@ export class TypeChecker {
       }
       this.assertNotCapturedInout(target.name, entry, owner, target.token);
       recordVarRead(this.initStack, this.enclosingHoisted, target.name, owner);
-      this.recordHover(target.token, "variable", `let ${target.name}: ${typeToString(entry.type)}`, entry.doc);
+      this.recordHover(target.token, "variable", `let ${target.name}: ${typeToString(entry.type)}`, entry.doc, entry.definition);
       return entry.type;
     }
 
@@ -2058,7 +2100,8 @@ export class TypeChecker {
       target.name,
       "field",
       `${this.visPrefix(field.getVisibility)}let ${stName}.${prop}: ${typeToString(field.type)}`,
-      field.doc
+      field.doc,
+      field.definition
     );
     return field.type;
   }
@@ -2239,6 +2282,7 @@ export class TypeChecker {
               type: paramTypes[i],
               isConst: !isInout,
               ...(isInout ? { isInout: true } : {}),
+              definition: this.defLoc(param.name),
             })
           ) {
             throw new TypeCheckError(`Duplicate parameter '${param.name.lexeme}'.`, param.name);
@@ -2888,7 +2932,7 @@ export class TypeChecker {
             this.recordThrownError(chosen.throwsType, expr.token);
           }
           this.resolvedNames.set(expr, chosen.mangledName);
-          this.recordHover(expr.token, "function", this.formatOverloadSig(expr.name, chosen), chosen.doc);
+          this.recordHover(expr.token, "function", this.formatOverloadSig(expr.name, chosen), chosen.doc, chosen.definition);
           recordHoistedRef(this.initStack, this.enclosingHoisted, `fn:${chosen.mangledName}`, expr.name, owner, expr.token);
           return chosen.hasParens
             ? { kind: "Function", params: chosen.params, ...(chosen.inoutParams ? { inoutParams: chosen.inoutParams } : {}), returnType: chosen.returnType, throwsType: chosen.throwsType, hasParens: true }
@@ -2903,7 +2947,8 @@ export class TypeChecker {
           entry.type.kind === "Function"
             ? `func ${expr.name}: ${typeToString(entry.type)}`
             : `${entry.isConst ? "const" : "let"} ${expr.name}: ${typeToString(entry.type)}`,
-          entry.doc
+          entry.doc,
+          entry.definition
         );
         this.assertNotCapturedInout(expr.name, entry, owner, expr.token);
         recordVarRead(this.initStack, this.enclosingHoisted, expr.name, owner);
@@ -2918,7 +2963,7 @@ export class TypeChecker {
           throw new TypeCheckError("'this' can only be used inside an instance method.", expr.token);
         }
         if (this.currentEnum) {
-          this.recordHover(expr.token, "enum", `this: ${this.currentEnum.name}`, this.currentEnum.doc);
+          this.recordHover(expr.token, "enum", `this: ${this.currentEnum.name}`, this.currentEnum.doc, this.currentEnum.definition);
           return { kind: "Enum", name: this.currentEnum.name };
         }
         if (this.initializingFieldOrder !== undefined) {
@@ -2928,7 +2973,7 @@ export class TypeChecker {
           );
         }
         this.checkAllFieldsInitialized(expr.token, "use 'this'");
-        this.recordHover(expr.token, "struct", `this: ${this.currentStruct!.name}`, this.currentStruct!.doc);
+        this.recordHover(expr.token, "struct", `this: ${this.currentStruct!.name}`, this.currentStruct!.doc, this.currentStruct!.definition);
         return { kind: "Struct", name: this.currentStruct!.name };
       }
 
@@ -2959,7 +3004,7 @@ export class TypeChecker {
           const stType: Type = { kind: "Struct", name: this.currentStruct!.name };
           this.exprTypes.set(expr.object, stType);
           const field = this.checkThisFieldInInit(expr.name);
-          this.recordHover(expr.name, "field", `${this.visPrefix(field.getVisibility)}${field.isConst ? "const" : "let"} ${this.currentStruct!.name}.${expr.name.lexeme}: ${typeToString(field.type)}`, field.doc);
+          this.recordHover(expr.name, "field", `${this.visPrefix(field.getVisibility)}${field.isConst ? "const" : "let"} ${this.currentStruct!.name}.${expr.name.lexeme}: ${typeToString(field.type)}`, field.doc, field.definition);
           return field.type;
         }
         if (this.initAssigned && expr.object.kind === "ThisExpr") {
@@ -3016,13 +3061,13 @@ export class TypeChecker {
             if (initOverloads.length === 0) {
               this.checkCallArgs(expr.args, [], stName, expr.token);
               this.resolvedNames.set(expr, "");
-              this.recordHover(expr.object.token, "struct", `struct ${stName}()`, stInfo.doc);
+              this.recordHover(expr.object.token, "struct", `struct ${stName}()`, stInfo.doc, stInfo.definition);
             } else {
               const chosen = this.resolveOverload(initOverloads, expr.args, stName, expr.token);
               this.assertMemberAccessible(chosen.visibility, stName, "constructor", "init", expr.token);
               if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
               this.resolvedNames.set(expr, chosen.mangledName);
-              this.recordHover(expr.object.token, "struct", this.formatOverloadSig(stName, chosen, "struct "), chosen.doc ?? stInfo.doc);
+              this.recordHover(expr.object.token, "struct", this.formatOverloadSig(stName, chosen, "struct "), chosen.doc ?? stInfo.doc, chosen.definition ?? stInfo.definition);
             }
             return { kind: "Struct", name: stName };
           }
@@ -3049,7 +3094,7 @@ export class TypeChecker {
                 this.recordThrownError(chosen.throwsType, expr.token);
               }
               this.resolvedNames.set(expr.object, chosen.mangledName);
-              this.recordHover(expr.object.token, "function", this.formatOverloadSig(expr.object.name, chosen), chosen.doc);
+              this.recordHover(expr.object.token, "function", this.formatOverloadSig(expr.object.name, chosen), chosen.doc, chosen.definition);
               recordHoistedRef(this.initStack, this.enclosingHoisted, `fn:${chosen.mangledName}`, expr.object.name, owner, expr.object.token);
               return chosen.returnType;
             }
@@ -3128,7 +3173,7 @@ export class TypeChecker {
                 }
                 if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
                 this.resolvedNames.set(expr.object, chosen.mangledName);
-                this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
+                this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc, chosen.definition);
                 return chosen.returnType;
               }
             }
@@ -3141,7 +3186,7 @@ export class TypeChecker {
               }
               if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
               this.resolvedNames.set(expr.object, chosen.mangledName);
-              this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
+              this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc, chosen.definition);
               return chosen.returnType!;
             }
           } else if (objType.kind === "Enum") {
@@ -3158,7 +3203,7 @@ export class TypeChecker {
               }
               if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
               this.resolvedNames.set(expr.object, chosen.mangledName);
-              this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
+              this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc, chosen.definition);
               return chosen.returnType;
             }
           }
@@ -3219,7 +3264,7 @@ export class TypeChecker {
             );
           }
           this.recordCoercion(expr.value, valueType, entry.type);
-          this.recordHover(expr.target.token, "variable", `let ${expr.target.name}: ${typeToString(entry.type)}`, entry.doc);
+          this.recordHover(expr.target.token, "variable", `let ${expr.target.name}: ${typeToString(entry.type)}`, entry.doc, entry.definition);
           return entry.type;
         }
 
@@ -3309,7 +3354,8 @@ export class TypeChecker {
               expr.target.name,
               "field",
               `${this.visPrefix(field.getVisibility)}${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`,
-              field.doc
+              field.doc,
+              field.definition
             );
             return field.type;
           }
@@ -3438,7 +3484,7 @@ export class TypeChecker {
             );
           }
           this.recordCoercion(upd.value, valType, field.type);
-          this.recordHover(upd.name, "field", `${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`, field.doc);
+          this.recordHover(upd.name, "field", `${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`, field.doc, field.definition);
         }
 
         return targetType;
@@ -3493,8 +3539,8 @@ export class TypeChecker {
             );
           }
         }
-        this.recordHover(expr.enumName, "enum", `enum ${en.name}`, en.doc);
-        this.recordHover(expr.variant, "field", `${en.name}.${varName}`, variant.doc);
+        this.recordHover(expr.enumName, "enum", `enum ${en.name}`, en.doc, en.definition);
+        this.recordHover(expr.variant, "field", `${en.name}.${varName}`, variant.doc, variant.definition);
         return { kind: "Enum", name: enumName };
       }
 
@@ -3787,7 +3833,7 @@ export class TypeChecker {
           if (expr.destruct) {
             this.bindDestructTarget(expr.destruct, elemType, true);
           } else if (expr.identifier.type !== TokenType.UNDERLINE) {
-            this.scope.define(expr.identifier.lexeme, { type: elemType, isConst: true });
+            this.scope.define(expr.identifier.lexeme, { type: elemType, isConst: true, definition: this.defLoc(expr.identifier) });
             this.recordHover(expr.identifier, "variable", `const ${expr.identifier.lexeme}: ${typeToString(elemType)}`);
           }
           this.checkExpr(expr.block);
@@ -3824,7 +3870,7 @@ export class TypeChecker {
           let armType: Type | undefined;
           try {
             for (const [bName, bInfo] of bindings) {
-              this.scope.define(bName, { type: bInfo.type, isConst: true });
+              this.scope.define(bName, { type: bInfo.type, isConst: true, definition: this.defLoc(bInfo.token) });
               this.recordHover(bInfo.token, "const", `const ${bName}: ${typeToString(bInfo.type)}`);
             }
 
@@ -3932,7 +3978,7 @@ export class TypeChecker {
           let armType: Type;
           try {
             if (arm.binding) {
-              this.scope.define(arm.binding.lexeme, { type: errType, isConst: true });
+              this.scope.define(arm.binding.lexeme, { type: errType, isConst: true, definition: this.defLoc(arm.binding) });
               this.recordHover(
                 arm.binding,
                 "variable",
@@ -4091,21 +4137,21 @@ export class TypeChecker {
           const st = this.structs.get(typeName);
           if (st) {
             const trStr = st.directTraits.length > 0 ? ` : ${st.directTraits.join(", ")}` : "";
-            this.recordHover(node.name, "struct", `struct ${st.name}${trStr}`, st.doc);
+            this.recordHover(node.name, "struct", `struct ${st.name}${trStr}`, st.doc, st.definition);
             base = { kind: "Struct", name: typeName };
             break;
           }
           const tr = this.traits.get(typeName);
           if (tr) {
             const pStr = tr.parents.length > 0 ? ` : ${tr.parents.join(", ")}` : "";
-            this.recordHover(node.name, "trait", `trait ${tr.name}${pStr}`, tr.doc);
+            this.recordHover(node.name, "trait", `trait ${tr.name}${pStr}`, tr.doc, tr.definition);
             base = { kind: "Trait", name: typeName };
             break;
           }
           const en = this.enums.get(typeName);
           if (en) {
             const trStr = en.directTraits.length > 0 ? ` : ${en.directTraits.join(", ")}` : "";
-            this.recordHover(node.name, "enum", `enum ${en.name}${trStr}`, en.doc);
+            this.recordHover(node.name, "enum", `enum ${en.name}${trStr}`, en.doc, en.definition);
             base = { kind: "Enum", name: typeName };
             break;
           }
@@ -4336,13 +4382,13 @@ export class TypeChecker {
           expr.name
         );
       }
-      this.recordHover(expr.name, "field", `${en.name}.${prop}`, variant.doc);
+      this.recordHover(expr.name, "field", `${en.name}.${prop}`, variant.doc, variant.definition);
       return { kind: "Enum", name: enumName };
     }
     const field = en.staticFields.get(prop);
     if (field) {
       this.assertMemberAccessible(field.getVisibility, en.name, "field", prop, expr.name);
-      this.recordHover(expr.name, "field", `${this.visPrefix(field.getVisibility)}static ${field.isConst ? "const" : "let"} ${en.name}.${prop}: ${typeToString(field.type)}`, field.doc);
+      this.recordHover(expr.name, "field", `${this.visPrefix(field.getVisibility)}static ${field.isConst ? "const" : "let"} ${en.name}.${prop}: ${typeToString(field.type)}`, field.doc, field.definition);
       return field.type;
     }
     const methods = en.staticMethods.get(prop) ?? [];
@@ -4377,7 +4423,7 @@ export class TypeChecker {
       }
       if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
       this.resolvedNames.set(member, chosen.mangledName);
-      this.recordHover(member.name, "method", this.formatOverloadSig(`${enumName}.${prop}`, chosen, "static func "), chosen.doc);
+      this.recordHover(member.name, "method", this.formatOverloadSig(`${enumName}.${prop}`, chosen, "static func "), chosen.doc, chosen.definition);
       return chosen.returnType;
     }
     const callee = this.resolveEnumStaticOrVariant(enumName, member);
@@ -4403,7 +4449,7 @@ export class TypeChecker {
     const field = st.staticFields.get(prop);
     if (field) {
       this.assertMemberAccessible(field.getVisibility, st.name, "field", prop, expr.name);
-      this.recordHover(expr.name, "field", `${this.visPrefix(field.getVisibility)}static ${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`, field.doc);
+      this.recordHover(expr.name, "field", `${this.visPrefix(field.getVisibility)}static ${field.isConst ? "const" : "let"} ${st.name}.${prop}: ${typeToString(field.type)}`, field.doc, field.definition);
       return field.type;
     }
     const methods = st.staticMethods.get(prop) ?? [];
@@ -4438,7 +4484,7 @@ export class TypeChecker {
       }
       if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
       this.resolvedNames.set(member, chosen.mangledName);
-      this.recordHover(member.name, "method", this.formatOverloadSig(`${structName}.${prop}`, chosen, "static func "), chosen.doc);
+      this.recordHover(member.name, "method", this.formatOverloadSig(`${structName}.${prop}`, chosen, "static func "), chosen.doc, chosen.definition);
       return chosen.returnType;
     }
     const callee = this.resolveStaticMember(structName, member);
@@ -4470,7 +4516,8 @@ export class TypeChecker {
           expr.name,
           "field",
           `${this.visPrefix(field.getVisibility)}${field.isConst ? "const" : "let"} ${objType.name}.${prop}: ${typeToString(field.type)}`,
-          field.doc
+          field.doc,
+          field.definition
         );
         return field.type;
       }
@@ -4495,7 +4542,7 @@ export class TypeChecker {
           this.recordThrownError(chosen.throwsType, expr.name);
         }
         this.resolvedNames.set(expr, chosen.mangledName);
-        this.recordHover(expr.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
+        this.recordHover(expr.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc, chosen.definition);
         return chosen.hasParens
           ? { kind: "Function", params: chosen.params, ...(chosen.inoutParams ? { inoutParams: chosen.inoutParams } : {}), returnType: chosen.returnType, throwsType: chosen.throwsType, hasParens: true }
           : chosen.returnType;
@@ -4529,7 +4576,7 @@ export class TypeChecker {
           this.recordThrownError(chosen.throwsType, expr.name);
         }
         this.resolvedNames.set(expr, chosen.mangledName);
-        this.recordHover(expr.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
+        this.recordHover(expr.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc, chosen.definition);
         return chosen.hasParens
           ? { kind: "Function", params: chosen.params, ...(chosen.inoutParams ? { inoutParams: chosen.inoutParams } : {}), returnType: chosen.returnType!, throwsType: chosen.throwsType, hasParens: true }
           : chosen.returnType!;
@@ -4563,7 +4610,7 @@ export class TypeChecker {
         }
         if (!chosen.hasParens && chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.name);
         this.resolvedNames.set(expr, chosen.mangledName);
-        this.recordHover(expr.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc);
+        this.recordHover(expr.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc, chosen.definition);
         return chosen.hasParens
           ? { kind: "Function", params: chosen.params, ...(chosen.inoutParams ? { inoutParams: chosen.inoutParams } : {}), returnType: chosen.returnType, throwsType: chosen.throwsType, hasParens: true }
           : chosen.returnType;
@@ -4723,7 +4770,13 @@ export class TypeChecker {
     return `${prefix}${name}${params}${ret}${thr}`;
   }
 
-  private recordHover(token: Token, kind: SymbolKind, signature: string, doc?: string): void {
+  private recordHover(
+    token: Token,
+    kind: SymbolKind,
+    signature: string,
+    doc?: string,
+    definition?: DefinitionLocation
+  ): void {
     if (!this.collectIntelliSense) return;
     this.hoverEntries.push({
       line: token.line,
@@ -4732,6 +4785,7 @@ export class TypeChecker {
       kind,
       signature,
       ...(doc ? { doc } : {}),
+      ...(definition ? { definition } : {}),
     });
   }
 

@@ -1,5 +1,11 @@
 import { Type } from "./types.js";
 
+export interface DefinitionLocation {
+  readonly file?: string;
+  readonly line: number;
+  readonly column: number;
+}
+
 export interface FuncOverload {
   readonly params: readonly Type[];
   readonly inoutParams?: readonly boolean[];
@@ -8,6 +14,7 @@ export interface FuncOverload {
   readonly hasParens: boolean;
   readonly mangledName: string;
   readonly doc?: string;
+  readonly definition?: DefinitionLocation;
 }
 
 export interface SymbolEntry {
@@ -16,6 +23,7 @@ export interface SymbolEntry {
   readonly isInout?: boolean;
   readonly overloads?: FuncOverload[];
   readonly doc?: string;
+  readonly definition?: DefinitionLocation;
 }
 
 export class Scope {

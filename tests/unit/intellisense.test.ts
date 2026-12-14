@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { getCompletions, getHover } from "../../src/core/intellisense.js";
+import { analyze } from "../../src/core/analyzer.js";
+import { getCompletions, findHover, getHover } from "../../src/core/intellisense.js";
+import { createModuleLoader } from "../../src/core/modules.js";
 
 describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
   it("resolves /// doc comments and signatures on hover for variables, functions, structs, and builtins", () => {
@@ -358,5 +360,43 @@ describe("QED Language Service (Doc Comments, Hover & Completions)", () => {
     const labels = staticComp.items.map((i) => i.label);
     expect(labels).toContain("zero");
     expect(labels.some((l) => l.startsWith("op$"))).toBe(false);
+  });
+
+  it("records same-file and cross-module definition locations on hover entries", () => {
+    const files: Record<string, string> = {
+      "math_lib.qed": [
+        `struct Vec2 {`,
+        `  public const x: Double;`,
+        `  func init(x: Double) { this.x = x; }`,
+        `  func scale(k: Double): Double => this.x * k;`,
+        `}`,
+      ].join("\n"),
+    };
+    const loader = createModuleLoader((f) => files[f]);
+
+    const mainCode = [
+      `import "math_lib";`,
+      `let v = Vec2(3.0);`,
+      `let s = v.scale(2.0);`,
+    ].join("\n");
+
+    const res = analyze(mainCode, {
+      file: "main.qed",
+      moduleLoader: loader,
+      collectIntelliSense: true,
+    });
+    expect(res.ok).toBe(true);
+
+    // Local variable `v` on line 3 col 9 -> declared at line 2 col 5 in main.qed
+    const vHover = findHover(res.hoverEntries, 3, 9);
+    expect(vHover?.definition).toEqual({ file: "main.qed", line: 2, column: 5 });
+
+    // Imported method `scale` on line 3 col 11 -> declared at line 4 col 8 in math_lib.qed
+    const scaleHover = findHover(res.hoverEntries, 3, 11);
+    expect(scaleHover?.definition).toEqual({ file: "math_lib.qed", line: 4, column: 8 });
+
+    // Import path on line 1 col 10 -> opens math_lib.qed at 1:1
+    const impHover = findHover(res.hoverEntries, 1, 10);
+    expect(impHover?.definition).toEqual({ file: "math_lib.qed", line: 1, column: 1 });
   });
 });

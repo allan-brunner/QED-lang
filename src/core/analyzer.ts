@@ -65,6 +65,7 @@ export function analyze(source: string, options: AnalyzeOptions = {}): AnalysisR
   const checker = new TypeChecker({
     moduleLoader: options.moduleLoader,
     collectIntelliSense: options.collectIntelliSense,
+    file: options.file,
   });
   const typeDiags = checker.checkProgram(parsed.stmts);
   for (const d of typeDiags) {
