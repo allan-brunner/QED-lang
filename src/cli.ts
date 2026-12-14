@@ -9,7 +9,7 @@ import { Parser } from "./core/parser.js";
 import { createModuleLoader } from "./core/modules.js";
 import { ModuleLoader, TypeChecker } from "./core/typechecker.js";
 import { Compiler } from "./compiler/compiler.js";
-import { disassembleChunk } from "./vm/disassembler.js";
+import { disassembleProgram } from "./vm/disassembler.js";
 import { RuntimeError, VM, valueToString } from "./vm/vm.js";
 
 function createFsModuleLoader(baseDir: string): ModuleLoader {
@@ -79,7 +79,7 @@ function runFile(filePath: string, options: { showDisasm: boolean; checkOnly: bo
   const proto = new Compiler().compileProgram(analysis.ast, false, analysis);
 
   if (options.showDisasm) {
-    console.log(disassembleChunk(proto.chunk, displayName));
+    console.log(disassembleProgram(proto));
     console.log("---");
   }
 
@@ -193,7 +193,7 @@ function startRepl(initialDisasm: boolean): void {
     });
 
     if (showDisasm) {
-      console.log(disassembleChunk(proto.chunk, label));
+      console.log(disassembleProgram(proto));
     }
 
     try {
