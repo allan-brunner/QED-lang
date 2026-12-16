@@ -319,6 +319,13 @@ export function unwrapOptional(t?: Type): Type | undefined {
   return t?.kind === "Optional" ? t.inner : t;
 }
 
+export function wrapOptionalResult(t: Type): Type {
+  if (t.kind === "Primitive" && (t.name === "Void" || t.name === "Never")) {
+    return Types.Void;
+  }
+  return t.kind === "Optional" ? t : optionalOf(t);
+}
+
 /**
  * Finds the narrowest shared type for two expressions, or `undefined` if incompatible.
  */

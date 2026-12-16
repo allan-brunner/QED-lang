@@ -5,7 +5,8 @@ import {
   Type, Types, commonType, inoutModesEqual, isAssignable, isThrowsCompatible,
   isInteger, isNumeric, isOrdered, isOrderedNumeric, mangleFuncName, optionalOf,
   paramsEqual, promoteInteger, promoteNumeric, typeEquals, typeToString,
-  unwrapOptional, NumericPrimitiveName, isRepresentationSubtype
+  unwrapOptional, NumericPrimitiveName, isRepresentationSubtype,
+  wrapOptionalResult
 } from "./types.js";
 import { BUILTIN_MODULES, BUILTIN_MODULE_DOCS, BUILTIN_TYPE_DOCS, COLLECTION_CONSTRUCTOR_DOCS, lookupBuiltinMemberInfo, isBuiltinEntry } from "./builtins.js";
 import { Diagnostic, QEDError, TypeCheckError } from "./diagnostics.js";
@@ -285,6 +286,9 @@ export class TypeChecker {
       const objType = this.checkExpr(target.object);
       if (objType.kind === "Primitive" && objType.name === "String") {
         throw new TypeCheckError("Cannot pass a String element as 'inout'.", token);
+      }
+      if (target.optional) {
+        throw new TypeCheckError("Cannot pass optional indexing '?[' as 'inout'.", token);
       }
       this.checkMutableTarget(target.object, "pass element as 'inout' of", token);
       return this.checkExpr(target);
@@ -2021,6 +2025,9 @@ export class TypeChecker {
       if (objType.kind === "Primitive" && objType.name === "String") {
         throw new TypeCheckError("Cannot mutate a String by index.", opToken);
       }
+      if (target.optional) {
+        throw new TypeCheckError("Cannot mutate through optional indexing '?['.", opToken);
+      }
       this.checkMutableTarget(target.object, "mutate", opToken);
       return this.checkExpr(target);
     }
@@ -2041,6 +2048,9 @@ export class TypeChecker {
       this.assertMemberAccessible(field.setVisibility, owner.name, "field", prop, target.name, "modify");
       if (field.isConst) {
         throw new TypeCheckError(`Cannot reassign static constant field '${owner.name}.${prop}'.`, opToken);
+      }
+      if (target.optional) {
+        throw new TypeCheckError("Cannot mutate through optional chaining '?.'.", opToken);
       }
       this.exprTypes.set(target, field.type);
       return field.type;
@@ -2978,6 +2988,22 @@ export class TypeChecker {
       }
 
       case "MemberAccess": {
+        if (expr.optional) {
+          const rawObj = this.checkExpr(expr.object);
+          if (rawObj.kind !== "Optional") {
+            throw new TypeCheckError(
+              `Optional chaining '?.' requires an Optional receiver, got '${typeToString(rawObj)}'. Use '.' instead.`,
+              expr.name
+            );
+          }
+          const memberType = this.resolveMemberOnType(
+            rawObj.inner,
+            expr,
+            unwrapOptional(expected),
+            true
+          );
+          return wrapOptionalResult(memberType);
+        }
         if (
           expr.object.kind === "Identifier" &&
           !this.scope.lookup(expr.object.name) &&
@@ -3102,6 +3128,89 @@ export class TypeChecker {
         }
 
         if (expr.object.kind === "MemberAccess") {
+          if (expr.object.optional) {
+            const rawObj = this.checkExpr(expr.object.object);
+            if (rawObj.kind !== "Optional") {
+              throw new TypeCheckError(
+                `Optional chaining '?.' requires an Optional receiver, got '${typeToString(rawObj)}'. Use '.' instead.`,
+                expr.object.name
+              );
+            }
+            const objType = rawObj.inner;
+            const prop = expr.object.name.lexeme;
+            const expectedInner = unwrapOptional(expected);
+
+            const hoResult = this.checkHigherOrderMethodCall(objType, expr, expectedInner);
+            if (hoResult) return wrapOptionalResult(hoResult);
+
+            if (objType.kind === "Struct") {
+              const st = this.structs.get(objType.name)!;
+              if (!st.fields.has(prop)) {
+                const callable = (st.methods.get(prop) ?? []).filter((m) => m.hasParens);
+                if (callable.length > 0) {
+                  const chosen = this.resolveOverload(callable, expr.args, `${objType.name}.${prop}`, expr.token);
+                  this.assertMemberAccessible(chosen.visibility, st.name, "method", prop, expr.object.name);
+                  if (chosen.isMutating) {
+                    throw new TypeCheckError(
+                      `Cannot call mutating method '${prop}' through optional chaining '?.'.`,
+                      expr.object.name
+                    );
+                  }
+                  if (chosen.returnType === undefined) {
+                    throw new TypeCheckError(
+                      `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
+                      expr.object.name
+                    );
+                  }
+                  if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
+                  this.resolvedNames.set(expr.object, chosen.mangledName);
+                  this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc, chosen.definition);
+                  return wrapOptionalResult(chosen.returnType);
+                }
+              }
+            } else if (objType.kind === "Trait") {
+              const callable = this.lookupTraitMethods(objType.name, prop).filter((m) => m.hasParens);
+              if (callable.length > 0) {
+                const chosen = this.resolveOverload(callable, expr.args, `${objType.name}.${prop}`, expr.token);
+                if (chosen.isMutating) {
+                  throw new TypeCheckError(
+                    `Cannot call mutating method '${prop}' through optional chaining '?.'.`,
+                    expr.object.name
+                  );
+                }
+                if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
+                this.resolvedNames.set(expr.object, chosen.mangledName);
+                this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc, chosen.definition);
+                return wrapOptionalResult(chosen.returnType!);
+              }
+            } else if (objType.kind === "Enum") {
+              const en = this.enums.get(objType.name)!;
+              const callable = (en.methods.get(prop) ?? []).filter((m) => m.hasParens);
+              if (callable.length > 0) {
+                const chosen = this.resolveOverload(callable, expr.args, `${objType.name}.${prop}`, expr.token);
+                this.assertMemberAccessible(chosen.visibility, en.name, "method", prop, expr.object.name);
+                if (chosen.returnType === undefined) {
+                  throw new TypeCheckError(
+                    `Method '${prop}' is referenced before its return type is inferred; add an explicit return type.`,
+                    expr.object.name
+                  );
+                }
+                if (chosen.throwsType) this.recordThrownError(chosen.throwsType, expr.token);
+                this.resolvedNames.set(expr.object, chosen.mangledName);
+                this.recordHover(expr.object.name, "method", this.formatOverloadSig(`${objType.name}.${prop}`, chosen), chosen.doc, chosen.definition);
+                return wrapOptionalResult(chosen.returnType);
+              }
+            }
+
+            const callee = this.resolveMemberOnType(objType, expr.object, undefined, true);
+            if (callee.kind !== "Function") {
+              throw new TypeCheckError(`Cannot call value of non-function type '${typeToString(callee)}'.`, expr.token);
+            }
+            if (callee.throwsType) this.recordThrownError(callee.throwsType, expr.token);
+            this.checkCallArgs(expr.args, callee.params, prop, expr.token, callee.inoutParams);
+            return wrapOptionalResult(callee.returnType);
+          }
+
           // Static method call
           if (
             expr.object.object.kind === "Identifier" &&
@@ -3273,6 +3382,9 @@ export class TypeChecker {
           if (objType.kind === "Primitive" && objType.name === "String") {
             throw new TypeCheckError("Cannot mutate a String by index.", expr.token);
           }
+          if (expr.target.optional) {
+            throw new TypeCheckError("Cannot assign through optional indexing '?['.", expr.token);
+          }
           this.checkMutableTarget(expr.target.object, "mutate", expr.token);
           const slotType = this.checkExpr(expr.target);
           const valueType = this.checkExpr(expr.value, slotType);
@@ -3288,6 +3400,9 @@ export class TypeChecker {
 
         if (expr.target.kind === "MemberAccess") {
           const prop = expr.target.name.lexeme;
+          if (expr.target.optional) {
+            throw new TypeCheckError("Cannot assign through optional chaining '?.'.", expr.token);
+          }
           if (this.completionProbe && prop === this.completionProbe) {
             if (
               expr.target.object.kind === "Identifier" &&
@@ -3627,14 +3742,25 @@ export class TypeChecker {
       }
 
       case "Index": {
-        const objType = this.checkExpr(expr.object);
         const idxTypes = expr.indexes.map((i) => this.checkExpr(i));
+        const rawObjType = this.checkExpr(expr.object);
+        let objType = rawObjType;
+        if (expr.optional) {
+          if (rawObjType.kind !== "Optional") {
+            throw new TypeCheckError(
+              `Optional indexing '?[' requires an Optional receiver, got '${typeToString(rawObjType)}'. Use '[' instead.`,
+              expr.token
+            );
+          }
+          objType = rawObjType.inner;
+        }
+        const wrap = (t: Type): Type => (expr.optional ? wrapOptionalResult(t) : t);
 
         if (objType.kind === "List" || objType.kind === "Deque") {
           if (idxTypes.length !== 1 || !isInteger(idxTypes[0])) {
             throw new TypeCheckError(`${objType.kind} indexing requires a single integer index.`, expr.token);
           }
-          return objType.element;
+          return wrap(objType.element);
         }
 
         if (objType.kind === "Map") {
@@ -3645,29 +3771,29 @@ export class TypeChecker {
             );
           }
           this.recordCoercion(expr.indexes[0], idxTypes[0], objType.key);
-          return objType.value;
+          return wrap(objType.value);
         }
 
         if (objType.kind === "Primitive" && objType.name === "String") {
           if (idxTypes.length !== 1 || !isInteger(idxTypes[0])) {
             throw new TypeCheckError("String indexing requires a single integer index.", expr.token);
           }
-          return Types.String;
+          return wrap(Types.String);
         }
 
         if (objType.kind === "Vector") {
           if (idxTypes.length !== 1 || !isInteger(idxTypes[0])) {
             throw new TypeCheckError("Vector indexing requires a single integer index.", expr.token);
           }
-          return objType.element;
+          return wrap(objType.element);
         }
 
         if (objType.kind === "Matrix") {
           if (idxTypes.length === 1 && isInteger(idxTypes[0])) {
-            return { kind: "Vector", element: objType.element };
+            return { kind: "Vector", element: wrap(objType.element) };
           }
           if (idxTypes.length === 2 && isInteger(idxTypes[0]) && isInteger(idxTypes[1])) {
-            return objType.element;
+            return wrap(objType.element);
           }
           throw new TypeCheckError("Matrix indexing requires 1 or 2 integer indexes.", expr.token);
         }
@@ -3676,7 +3802,19 @@ export class TypeChecker {
       }
 
       case "Slicing": {
-        const objType = this.checkExpr(expr.object);
+        const rawObjType = this.checkExpr(expr.object);
+        let objType = rawObjType;
+        if (expr.optional) {
+          if (rawObjType.kind !== "Optional") {
+            throw new TypeCheckError(
+              `Optional slicing '?[' requires an Optional receiver, got '${typeToString(rawObjType)}'. Use '[' instead.`,
+              expr.token
+            );
+          }
+          objType = rawObjType.inner;
+        }
+        const wrap = (t: Type): Type => (expr.optional ? wrapOptionalResult(t) : t);
+
         if (expr.start && !isInteger(this.checkExpr(expr.start))) {
           throw new TypeCheckError("Slice start index must be an integer.", expr.token);
         }
@@ -3689,7 +3827,7 @@ export class TypeChecker {
           objType.kind === "Vector" ||
           (objType.kind === "Primitive" && objType.name === "String")
         ) {
-          return objType;
+          return expr.optional ? wrapOptionalResult(objType) : objType;
         }
 
         throw new TypeCheckError(`Cannot slice type '${typeToString(objType)}'.`, expr.token);
@@ -3939,6 +4077,50 @@ export class TypeChecker {
         }
 
         return resultType;
+      }
+
+      case "NullCoalesce": {
+        const leftExpected = expected ? optionalOf(expected) : undefined;
+        const left = this.checkExpr(expr.left, leftExpected);
+
+        if (left.kind === "Primitive" && left.name === "None") {
+          return this.checkExpr(expr.right, expected);
+        }
+        if (left.kind !== "Optional") {
+          throw new TypeCheckError(
+            `Left operand of '??' must be an Optional type, got '${typeToString(left)}'.`,
+            expr.token
+          );
+        }
+
+        const right = this.checkExpr(expr.right, expected ?? left.inner);
+
+        let result: Type | undefined;
+        if (right.kind === "Primitive" && right.name === "None") {
+          result = left;
+        } else if (right.kind === "Optional") {
+          const mergedInner = commonType(
+            left.inner,
+            right.inner,
+            this.conformsTo,
+            this.commonTraitAncestor
+          );
+          result = mergedInner ? optionalOf(mergedInner) : undefined;
+        } else {
+          result = commonType(left.inner, right, this.conformsTo, this.commonTraitAncestor);
+        }
+
+        if (!result) {
+          throw new TypeCheckError(
+            `Incompatible types for '??': '${typeToString(left)}' and '${typeToString(right)}'.`,
+            expr.token
+          );
+        }
+
+        if (right.kind !== "Optional" && !(right.kind === "Primitive" && right.name === "None")) {
+          this.recordCoercion(expr.right, right, result);
+        }
+        return result;
       }
 
       case "Try": {
@@ -4499,7 +4681,8 @@ export class TypeChecker {
   private resolveMemberOnType(
     objType: Type,
     expr: Extract<Expr, { kind: "MemberAccess" }>,
-    expected?: Type
+    expected?: Type,
+    optionalChain = false
   ): Type {
     const prop = expr.name.lexeme;
     if (this.completionProbe && prop === this.completionProbe) {
@@ -4527,6 +4710,12 @@ export class TypeChecker {
         const chosen = this.resolveContextualOverload(methods, expected, `${objType.name}.${prop}`, expr.name);
         this.assertMemberAccessible(chosen.visibility, st.name, "method", prop, expr.name);
         if (chosen.isMutating) {
+          if (optionalChain) {
+            throw new TypeCheckError(
+              `Cannot call mutating method '${prop}' through optional chaining '?.'.`,
+              expr.name
+            );
+          }
           if (chosen.hasParens) {
             throw new TypeCheckError(`Cannot capture mutating method '${prop}' as a function value.`, expr.name);
           }
@@ -4567,6 +4756,12 @@ export class TypeChecker {
       if (methods.length > 0) {
         const chosen = this.resolveContextualOverload(methods, expected, `${objType.name}.${prop}`, expr.name);
         if (chosen.isMutating) {
+          if (optionalChain) {
+            throw new TypeCheckError(
+              `Cannot call mutating method '${prop}' through optional chaining '?.'.`,
+              expr.name
+            );
+          }
           if (chosen.hasParens) {
             throw new TypeCheckError(`Cannot capture mutating method '${prop}' as a function value.`, expr.name);
           }
@@ -4646,6 +4841,12 @@ export class TypeChecker {
     const builtinInfo = lookupBuiltinMemberInfo(objType, prop);
     if (builtinInfo) {
       if (builtinInfo.mutating) {
+        if (optionalChain) {
+          throw new TypeCheckError(
+            `Cannot call mutating method '${prop}' through optional chaining '?.'.`,
+            expr.name
+          );
+        }
         this.checkMutableTarget(expr.object, `call mutating method '${prop}' on`, expr.name);
       }
       if (
@@ -4897,6 +5098,9 @@ export class TypeChecker {
       }
 
       case "MemberAccess": {
+        if (expr.optional) {
+          throw new TypeCheckError(`Cannot ${action} through optional chaining '?.'.`, token);
+        }
         if (
           expr.object.kind === "Identifier" &&
           !this.scope.lookup(expr.object.name) &&
@@ -4946,6 +5150,9 @@ export class TypeChecker {
 
       case "Index": {
         const objType = this.exprTypes.get(expr.object);
+        if (expr.optional) {
+          throw new TypeCheckError(`Cannot ${action} through optional indexing '?['.`, token);
+        }
         if (objType?.kind === "Matrix" && expr.indexes.length === 1) {
           throw new TypeCheckError(
             `Cannot ${action} a matrix row slice in place; use 'M[row, col] = ...' or 'M[row] = ...'.`,

@@ -815,10 +815,13 @@ export class Parser {
   }
 
   private breaksAfterBlock(expr: Expr): boolean {
+    const next = this.peek().type;
     return (
       this.endsWithBlock(expr) &&
       this.peek().line > this.previous().line &&
-      this.peek().type !== TokenType.DOT
+      next !== TokenType.DOT &&
+      next !== TokenType.QUESTION_DOT &&
+      next !== TokenType.QUESTION_QUESTION
     );
   }
 
@@ -1128,13 +1131,25 @@ export class Parser {
   }
 
   private parseTernary(): Expr {
-    let expr = this.parsePrecedence(Precedence.LOGIC_OR);
+    let expr = this.parseNullCoalesce();
 
     if (!this.breaksAfterBlock(expr) && this.match(TokenType.QUESTION)) {
       const token = this.previous();
       const success = this.parseExpression();
       this.consume(TokenType.COLON, "Expected ':' after expression.");
       expr = { kind: "If", condition: expr, success, fail: this.parseAssignment(), token };
+    }
+
+    return expr;
+  }
+
+  private parseNullCoalesce(): Expr {
+    let expr = this.parsePrecedence(Precedence.LOGIC_OR);
+
+    while (!this.breaksAfterBlock(expr) && this.match(TokenType.QUESTION_QUESTION)) {
+      const token = this.previous();
+      const right = this.parsePrecedence(Precedence.LOGIC_OR);
+      expr = { kind: "NullCoalesce", left: expr, right, token };
     }
 
     return expr;
@@ -1329,12 +1344,15 @@ export class Parser {
       if (this.match(TokenType.BANG)) {
         expr = { kind: "PostfixUnary", operator: this.previous(), operand: expr };
 
-      } else if (this.match(TokenType.EMPTY_SET)) {
-        return { kind: "SetLit", elements: [], token: this.previous() };
-
-      } else if (this.match(TokenType.DOT)) {
+      } else if (this.match(TokenType.DOT, TokenType.QUESTION_DOT)) {
+        const isOptional = this.previous().type === TokenType.QUESTION_DOT;
         if (this.match(TokenType.INT_LIT)) {
-          expr = { kind: "MemberAccess", object: expr, name: this.previous() };
+          expr = {
+            kind: "MemberAccess",
+            object: expr,
+            name: this.previous(),
+            ...(isOptional ? { optional: true } : {}),
+          };
         } else if (this.check(TokenType.FLOAT_LIT) && /^\d+\.\d+$/.test(this.peek().lexeme)) {
           const tok = this.advance();
           const [first, second] = tok.lexeme.split(".");
@@ -1345,11 +1363,19 @@ export class Parser {
             line: tok.line,
             column: tok.column + first.length + 1,
           };
-          expr = { kind: "MemberAccess", object: expr, name: tokA };
+          expr = { kind: "MemberAccess", object: expr, name: tokA, ...(isOptional ? { optional: true } : {}) };
           expr = { kind: "MemberAccess", object: expr, name: tokB };
         } else {
-          const name = this.consume(TokenType.IDENT, "Expected property or method name after '.'.");
-          expr = { kind: "MemberAccess", object: expr, name };
+          const name = this.consume(
+            TokenType.IDENT,
+            `Expected property or method name after '${isOptional ? "?." : "."}'.`
+          );
+          expr = {
+            kind: "MemberAccess",
+            object: expr,
+            name,
+            ...(isOptional ? { optional: true } : {}),
+          };
         }
 
       } else if (
@@ -1390,14 +1416,20 @@ export class Parser {
         this.consume(TokenType.RIGHT_PAREN, "Expected ')' after arguments.");
         expr = { kind: "FunctionCall", object: expr, args: params, token };
 
-      } else if (this.match(TokenType.LEFT_BRACKET)) {
-        const token = this.previous();
+      } else if (
+        this.check(TokenType.LEFT_BRACKET) ||
+        (this.check(TokenType.QUESTION) &&
+          this.peekNext().type === TokenType.LEFT_BRACKET &&
+          this.isAdjacent(this.peek(), this.peekNext()))
+      ) {
+        const isOptional = this.match(TokenType.QUESTION);
+        const token = this.advance();
         if (this.match(TokenType.COLON)) {
           const end = this.check(TokenType.RIGHT_BRACKET)
             ? undefined
             : this.parseExpression();
           this.consume(TokenType.RIGHT_BRACKET, "Expected ']' after slice.");
-          expr = { kind: "Slicing", object: expr, end, token };
+          expr = { kind: "Slicing", object: expr, end, token, ...(isOptional ? { optional: true } : {}) };
         } else {
           const first = this.parseExpression();
           if (this.match(TokenType.COLON)) {
@@ -1405,11 +1437,15 @@ export class Parser {
               ? undefined
               : this.parseExpression();
             this.consume(TokenType.RIGHT_BRACKET, "Expected ']' after slice.");
-            expr = { kind: "Slicing", object: expr, start: first, end, token };
+            expr = { kind: "Slicing", object: expr, start: first, end, token, ...(isOptional ? { optional: true } : {}) };
           } else {
-            const indexes = this.withBraceInitAllowed(true, () => this.withLambdaAllowed(true, () => this.parseExprWhile(() => this.parseExpression(), TokenType.COMMA, first)));
+            const indexes = this.withBraceInitAllowed(true, () =>
+              this.withLambdaAllowed(true, () =>
+                this.parseExprWhile(() => this.parseExpression(), TokenType.COMMA, first)
+              )
+            );
             this.consume(TokenType.RIGHT_BRACKET, "Expected ']' after index.");
-            expr = { kind: "Index", object: expr, indexes, token };
+            expr = { kind: "Index", object: expr, indexes, token, ...(isOptional ? { optional: true } : {}) };
           }
         }
       } else if (this.match(TokenType.WITH)) {
@@ -1431,6 +1467,7 @@ export class Parser {
       } else if (
         this.allowBraceInit &&
         expr.kind === "MemberAccess" &&
+        !expr.optional &&
         expr.object.kind === "Identifier" &&
         this.match(TokenType.LEFT_BRACE)
       ) {

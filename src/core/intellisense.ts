@@ -43,6 +43,7 @@ function runChecker(
     moduleLoader: options.moduleLoader,
     collectIntelliSense: extra.collectIntelliSense,
     completionProbe: extra.completionProbe,
+    file: options.file,
   });
   checker.checkProgram(parsed.stmts);
   return checker;

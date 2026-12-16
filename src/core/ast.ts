@@ -185,10 +185,11 @@ export type Expr =
 
   // Postfix expressions
   | { readonly kind: "PostfixUnary"; readonly operator: Token; readonly operand: Expr }
-  | { readonly kind: "MemberAccess"; readonly object: Expr; readonly name: Token }
+  | { readonly kind: "MemberAccess"; readonly object: Expr; readonly name: Token; readonly optional?: boolean }
   | { readonly kind: "FunctionCall"; readonly object: Expr; readonly args: readonly Expr[]; readonly token: Token }
-  | { readonly kind: "Slicing"; readonly object: Expr; readonly start?: Expr; readonly end?: Expr; readonly token: Token }
-  | { readonly kind: "Index"; readonly object: Expr; readonly indexes: readonly Expr[]; readonly token: Token }
+  | { readonly kind: "Slicing"; readonly object: Expr; readonly start?: Expr; readonly end?: Expr; readonly token: Token; readonly optional?: boolean }
+  | { readonly kind: "Index"; readonly object: Expr; readonly indexes: readonly Expr[]; readonly token: Token; readonly optional?: boolean }
+  | { readonly kind: "NullCoalesce"; readonly left: Expr; readonly right: Expr; readonly token: Token }
 
   // Operator expressions
   | { readonly kind: "Unary"; readonly operator: Token; readonly operand: Expr }

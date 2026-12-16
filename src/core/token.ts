@@ -12,6 +12,8 @@ export enum TokenType {
   COLON = "COLON",                 // :
   QUESTION = "QUESTION",           // ?
   UNDERLINE = "UNDERLINE",         // _
+  QUESTION_QUESTION = "QUESTION_QUESTION", // ??
+  QUESTION_DOT = "QUESTION_DOT",           // ?.
 
   // Multi-character delimiters & arrows
   THIN_ARROW = "THIN_ARROW",       // ->

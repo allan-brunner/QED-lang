@@ -99,8 +99,6 @@ function scan(state: LexerState): TailCall<Token[]> {
       return tailCall(() => scan(emit(state, TokenType.SEMICOLON, ";")));
     case ":":
       return tailCall(() => scan(emit(state, TokenType.COLON, ":")));
-    case "?":
-      return tailCall(() => scan(emit(state, TokenType.QUESTION, "?")));
     case "¬":
       return tailCall(() => scan(emit(state, TokenType.NOT, "¬")));
     case "\\":
@@ -156,6 +154,14 @@ function scan(state: LexerState): TailCall<Token[]> {
       return tailCall(() => scan(emit(state, TokenType.TYPE_INT, "ℤ")));
 
     // Multi-characters
+    case "?":
+      return tailCall(() =>
+        nextCh === "?"
+          ? scan(emit(state, TokenType.QUESTION_QUESTION, "??"))
+          : nextCh === "."
+            ? scan(emit(state, TokenType.QUESTION_DOT, "?."))
+            : scan(emit(state, TokenType.QUESTION, "?"))
+      );
     case "+":
       return tailCall(() =>
         nextCh === "="
