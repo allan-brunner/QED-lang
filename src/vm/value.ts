@@ -54,6 +54,12 @@ export interface QEnum {
   readonly staticMethods: Map<string, QValue>;
 }
 
+export interface QDeque {
+  buf: (QValue | undefined)[];
+  head: number;
+  size: number;
+}
+
 export type NativeFn = (args: readonly QValue[], loc: SourceLoc) => QValue;
 
 export type QValue =
@@ -69,10 +75,10 @@ export type QValue =
   | { readonly kind: "Tuple"; readonly elements: QValue[] }
   | { readonly kind: "Vector"; readonly data: QValue[]; readonly elemKind?: "Int" | "BigInt" | "Float" | "Double" | "Complex" }
   | { readonly kind: "Matrix"; readonly rows: number; readonly cols: number; readonly data: QValue[] }
-  | { readonly kind: "List"; readonly elements: QValue[] }
+  | { readonly kind: "List"; readonly elements: QValue[]; readonly elemKind?: "Int" | "BigInt" | "Float" | "Double" | "Complex" }
   | { readonly kind: "Set"; readonly elements: Map<string, QValue> }
   | { readonly kind: "Map"; readonly entries: Map<string, { key: QValue; value: QValue }> }
-  | { readonly kind: "Deque"; readonly elements: QValue[] }
+  | { readonly kind: "Deque"; readonly deque: QDeque }
   | { readonly kind: "Heap"; readonly elements: QValue[] }
   | { readonly kind: "Iterator"; readonly items: readonly QValue[]; index: number }
   | { readonly kind: "RangeIterator"; readonly state: RangeIteratorState }

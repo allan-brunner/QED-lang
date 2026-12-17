@@ -2432,6 +2432,7 @@ export class TypeChecker {
         kind: "Function",
         params: expectedParams,
         returnType: expectedRet,
+        throwsType: { kind: "Trait", name: "Error" },
         hasParens: true,
       };
       const cbType = this.checkExpr(cbExpr, ctxFn);

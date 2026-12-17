@@ -19,6 +19,8 @@ import {
   execApproxEqual,
   cloneValue,
   BuiltinErrorKind,
+  dequeAt,
+  dequeSet,
 } from "./ops.js";
 import { PlotCallback } from "./plot.js";
 import { getBuiltinProp, loadBuiltinModule, registerCollectionConstructors, registerBuiltinErrors, FileWriterFn } from "./stdlib.js";
@@ -1037,12 +1039,19 @@ export class VM {
   }
 
   private execIndexGet(obj: QValue, indexes: readonly QValue[], loc: SourceLoc): QValue {
-    if (obj.kind === "List" || obj.kind === "Deque") {
+    if (obj.kind === "List") {
       const idx = asIndex(indexes[0], loc);
       if (idx < 0 || idx >= obj.elements.length) {
         throw new RuntimeError(`Index ${idx} out of bounds (length ${obj.elements.length}).`, loc, "BoundsError");
       }
       return obj.elements[idx];
+    }
+    if (obj.kind === "Deque") {
+      const idx = asIndex(indexes[0], loc);
+      if (idx < 0 || idx >= obj.deque.size) {
+        throw new RuntimeError(`Index ${idx} out of bounds (length ${obj.deque.size}).`, loc, "BoundsError");
+      }
+      return dequeAt(obj.deque, idx);
     }
     if (obj.kind === "Vector") {
       const idx = asIndex(indexes[0], loc);
@@ -1088,12 +1097,20 @@ export class VM {
     value: QValue,
     loc: SourceLoc
   ): void {
-    if (obj.kind === "List" || obj.kind === "Deque") {
+    if (obj.kind === "List") {
       const idx = asIndex(indexes[0], loc);
       if (idx < 0 || idx >= obj.elements.length) {
         throw new RuntimeError(`Index ${idx} out of bounds (length ${obj.elements.length}).`, loc, "BoundsError");
       }
       obj.elements[idx] = value;
+      return;
+    }
+    if (obj.kind === "Deque") {
+      const idx = asIndex(indexes[0], loc);
+      if (idx < 0 || idx >= obj.deque.size) {
+        throw new RuntimeError(`Index ${idx} out of bounds (length ${obj.deque.size}).`, loc, "BoundsError");
+      }
+      dequeSet(obj.deque, idx, value);
       return;
     }
     if (obj.kind === "Vector") {
@@ -1141,7 +1158,11 @@ export class VM {
     const end = endVal ? asIndex(endVal, loc) : undefined;
 
     if (obj.kind === "List") {
-      return { kind: "List", elements: obj.elements.slice(start, end).map(cloneValue) };
+      return {
+        kind: "List",
+        elements: obj.elements.slice(start, end).map(cloneValue),
+        ...(obj.elemKind ? { elemKind: obj.elemKind } : {}),
+      };
     }
     if (obj.kind === "Vector") {
       return { kind: "Vector", data: obj.data.slice(start, end), elemKind: obj.elemKind };

@@ -328,10 +328,12 @@ describe("VM & Compiler - Scopes, Blocks & Control Flow", () => {
 
     expect(vm.getGlobal("evals")).toEqual({
       kind: "List",
+      elemKind: "Double",
       elements: [2, 4, 8, 16].map((v) => ({ kind: "Double", value: v })),
     });
     expect(vm.getGlobal("nestedVals")).toEqual({
       kind: "List",
+      elemKind: "Int",
       elements: [10, 30, 40].map((v) => ({ kind: "Int", value: v })),
     });
     expect(vm.getGlobal("p0")).toEqual({ kind: "Int", value: 12 });
@@ -378,6 +380,7 @@ describe("VM & Compiler - Scopes, Blocks & Control Flow", () => {
     expect(vm.getGlobal("tinySteps")).toEqual({ kind: "Int", value: 11 });
     expect(vm.getGlobal("captured")).toEqual({
       kind: "List",
+      elemKind: "Int",
       elements: [{ kind: "Int", value: 5 }, { kind: "Int", value: 1 }],
     });
 
@@ -896,6 +899,7 @@ describe("VM & Compiler - Linear Algebra, Collections, For & Stdlib", () => {
     expect(vm.getGlobal("minVal")).toEqual({ kind: "Int", value: 0 });
     expect(vm.getGlobal("sorted")).toEqual({
       kind: "List",
+      elemKind: "Int",
       elements: [1, 2, 3, 4, 5].map((n) => ({ kind: "Int", value: n })),
     });
     expect(vm.getGlobal("parts")).toEqual({

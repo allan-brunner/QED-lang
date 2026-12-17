@@ -1,6 +1,6 @@
 import { QEDError } from "../core/diagnostics.js";
 import { NO_LOC, NumericTag, OpCode, SourceLoc } from "./bytecode.js";
-import { QValue, V } from "./value.js";
+import { QDeque, QValue, V } from "./value.js";
 
 export const APPROX_EPSILON = 1e-9;
 
@@ -172,6 +172,15 @@ export function castNumeric(v: QValue, tag: NumericTag, loc: SourceLoc): QValue 
       data: v.data.map((el) => castNumeric(el, tag, loc)),
     };
   }
+  if (v.kind === "List") {
+    const elemKind =
+      tag === NumericTag.Int ? "Int"
+        : tag === NumericTag.BigInt ? "BigInt"
+          : tag === NumericTag.Float ? "Float"
+            : tag === NumericTag.Complex ? "Complex"
+              : "Double";
+    return v.elemKind === elemKind ? v : { kind: "List", elements: v.elements, elemKind };
+  }
   if (!isNumVal(v)) {
     throw new RuntimeError(`Cannot convert '${v.kind}' to numeric type.`, loc);
   }
@@ -190,9 +199,9 @@ export function castNumeric(v: QValue, tag: NumericTag, loc: SourceLoc): QValue 
 export function cloneValue(v: QValue): QValue {
   switch (v.kind) {
     case "List":
-      return { kind: "List", elements: v.elements.map(cloneValue) };
+      return { kind: "List", elements: v.elements.map(cloneValue), ...(v.elemKind ? { elemKind: v.elemKind } : {}) };
     case "Deque":
-      return { kind: "Deque", elements: v.elements.map(cloneValue) };
+      return { kind: "Deque", deque: createDeque(dequeToArray(v.deque).map(cloneValue)) };
     case "Heap":
       return { kind: "Heap", elements: v.elements.map(cloneValue) };
     case "Set": {
@@ -279,7 +288,7 @@ export function valueToString(v: QValue, seen = new Set<QValue>()): string {
       return `{${pairs.join(", ")}}`;
     }
     case "Deque":
-      return `Deque([${v.elements.map((x) => valueToString(x, seen)).join(", ")}])`;
+      return `Deque([${dequeToArray(v.deque).map((x) => valueToString(x, seen)).join(", ")}])`;
     case "Heap":
       return `Heap([${heapToSortedList(v.elements).map((x) => valueToString(x, seen)).join(", ")}])`;
     case "BoundMethod":
@@ -398,13 +407,20 @@ export function valuesEqual(a: QValue, b: QValue): boolean {
         a.data.every((x, i) => valuesEqual(x, bm.data[i]))
       );
     }
-    case "List":
-    case "Deque": {
+    case "List": {
       const bl = b as typeof a;
       return (
         a.elements.length === bl.elements.length &&
         a.elements.every((x, i) => valuesEqual(x, bl.elements[i]))
       );
+    }
+    case "Deque": {
+      const bd = b as typeof a;
+      if (a.deque.size !== bd.deque.size) return false;
+      for (let i = 0; i < a.deque.size; i++) {
+        if (!valuesEqual(dequeAt(a.deque, i), dequeAt(bd.deque, i))) return false;
+      }
+      return true;
     }
     case "Set": {
       const bs = b as typeof a;
@@ -518,11 +534,83 @@ export function heapToSortedList(heap: readonly QValue[], loc: SourceLoc = NO_LO
   return out;
 }
 
+export function createDeque(items: readonly QValue[] = []): QDeque {
+  let cap = 8;
+  while (cap < items.length) cap <<= 1;
+  const buf = new Array<QValue | undefined>(cap);
+  for (let i = 0; i < items.length; i++) buf[i] = items[i];
+  return { buf, head: 0, size: items.length };
+}
+
+function growDeque(d: QDeque): void {
+  const oldCap = d.buf.length;
+  const mask = oldCap - 1;
+  const nextBuf = new Array<QValue | undefined>(oldCap << 1);
+  for (let i = 0; i < d.size; i++) {
+    nextBuf[i] = d.buf[(d.head + i) & mask];
+  }
+  d.buf = nextBuf;
+  d.head = 0;
+}
+
+export function dequeAt(d: QDeque, idx: number): QValue {
+  return d.buf[(d.head + idx) & (d.buf.length - 1)]!;
+}
+
+export function dequeSet(d: QDeque, idx: number, val: QValue): void {
+  d.buf[(d.head + idx) & (d.buf.length - 1)] = val;
+}
+
+export function dequePushBack(d: QDeque, val: QValue): void {
+  if (d.size === d.buf.length) growDeque(d);
+  d.buf[(d.head + d.size) & (d.buf.length - 1)] = val;
+  d.size++;
+}
+
+export function dequePushFront(d: QDeque, val: QValue): void {
+  if (d.size === d.buf.length) growDeque(d);
+  d.head = (d.head - 1) & (d.buf.length - 1);
+  d.buf[d.head] = val;
+  d.size++;
+}
+
+export function dequePopFront(d: QDeque): QValue | undefined {
+  if (d.size === 0) return undefined;
+  const val = d.buf[d.head];
+  d.buf[d.head] = undefined;
+  d.head = (d.head + 1) & (d.buf.length - 1);
+  d.size--;
+  return val;
+}
+
+export function dequePopBack(d: QDeque): QValue | undefined {
+  if (d.size === 0) return undefined;
+  d.size--;
+  const idx = (d.head + d.size) & (d.buf.length - 1);
+  const val = d.buf[idx];
+  d.buf[idx] = undefined;
+  return val;
+}
+
+export function dequeClear(d: QDeque): void {
+  d.buf = new Array<QValue | undefined>(8);
+  d.head = 0;
+  d.size = 0;
+}
+
+export function dequeToArray(d: QDeque): QValue[] {
+  const out = new Array<QValue>(d.size);
+  const mask = d.buf.length - 1;
+  for (let i = 0; i < d.size; i++) out[i] = d.buf[(d.head + i) & mask]!;
+  return out;
+}
+
 export function toIterableItems(v: QValue, loc: SourceLoc): QValue[] {
   switch (v.kind) {
     case "List":
+      return [...v.elements]
     case "Deque":
-      return [...v.elements];
+      return dequeToArray(v.deque);
     case "Set":
       return [...v.elements.values()];
     case "Heap":
@@ -1300,9 +1388,14 @@ export function execCompare(op: OpCode, a: QValue, b: QValue, loc: SourceLoc): b
   if (op === OpCode.IN) {
     switch (b.kind) {
       case "List":
-      case "Deque":
       case "Heap":
         return b.elements.some((el) => valuesEqual(el, a));
+      case "Deque": {
+        for (let i = 0; i < b.deque.size; i++) {
+          if (valuesEqual(dequeAt(b.deque, i), a)) return true;
+        }
+        return false;
+      }
       case "Set":
         return b.elements.has(valueKey(a));
       case "Map":

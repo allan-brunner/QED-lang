@@ -112,7 +112,9 @@ export function isGuaranteedNonNegative(
         fn === "variance" ||
         fn === "sampleVariance" ||
         fn === "stddev" ||
-        fn === "rand"
+        fn === "rand" ||
+        fn === "abs" ||
+        (fn === "sqrt" && isRealExpr(expr, exprTypes))
       ) {
         return true;
       }
@@ -206,6 +208,9 @@ export function isProvablySafeBuiltinMember(
   if ((prop === "mean" || prop === "min" || prop === "max") && inner.kind === "VectorLit") {
     return inner.elements.length > 0;
   }
+  if (prop === "mean" && inner.kind === "ListLit") {
+    return inner.elements.length > 0;
+  }
   return false;
 }
 
@@ -261,6 +266,8 @@ export function isProvablySafeBuiltinCall(
       const hi = extractRealLiteral(args[2]);
       return lo !== undefined && hi !== undefined && lo <= hi;
     }
+    case "sqrt":
+      return args.length === 1 && isGuaranteedNonNegative(args[0], exprTypes);
     default:
       return false;
   }

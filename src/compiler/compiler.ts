@@ -55,6 +55,12 @@ function numericTagFromName(name: NumericPrimitiveName): NumericTag {
   }
 }
 
+function listElemNumericTag(type?: Type): NumericTag | undefined {
+  if (!type) return undefined;
+  const unwrapped = type.kind === "Optional" ? type.inner : type;
+  return unwrapped.kind === "List" ? numericTagFromType(unwrapped.element) : undefined;
+}
+
 interface Local {
   readonly name: string;
   readonly slot: number;
@@ -1070,6 +1076,10 @@ export class Compiler {
       case "ListLit": {
         for (const el of expr.elements) this.compileExpr(el);
         this.chunk.emitOpU16(OpCode.BUILD_LIST, expr.elements.length, locOf(expr.token));
+        if (expr.elements.length === 0) {
+          const tag = listElemNumericTag(this.root.exprTypes?.get(expr));
+          if (tag !== undefined) this.chunk.emitOpU8(OpCode.CAST_NUM, tag, locOf(expr.token));
+        }
         return;
       }
 
@@ -2000,6 +2010,10 @@ export class Compiler {
           const propKey = this.root.resolvedNames?.get(expr) ?? expr.name.lexeme;
           const nameIdx = this.chunk.addConstant(V.str(propKey));
           this.chunk.emitOpU16(OpCode.GET_PROP, nameIdx, loc);
+          if (expr.name.lexeme === "keys" || expr.name.lexeme === "values") {
+            const listTag = listElemNumericTag(this.root.exprTypes?.get(expr));
+            if (listTag !== undefined) this.chunk.emitOpU8(OpCode.CAST_NUM, listTag, loc);
+          }
           const endJump = this.chunk.emitJump(OpCode.JUMP, loc);
           this.chunk.patchJump(noneJump);
           const resType = this.root.exprTypes?.get(expr);
@@ -2014,6 +2028,10 @@ export class Compiler {
         const propKey = this.root.resolvedNames?.get(expr) ?? expr.name.lexeme;
         const nameIdx = this.chunk.addConstant(V.str(propKey));
         this.chunk.emitOpU16(OpCode.GET_PROP, nameIdx, loc);
+        if (expr.name.lexeme === "keys" || expr.name.lexeme === "values") {
+          const listTag = listElemNumericTag(this.root.exprTypes?.get(expr));
+          if (listTag !== undefined) this.chunk.emitOpU8(OpCode.CAST_NUM, listTag, loc);
+        }
         return;
       }
 
@@ -2125,6 +2143,10 @@ export class Compiler {
           this.chunk.patchJump(endJump);
         }
 
+        const listTag = listElemNumericTag(this.root.exprTypes?.get(expr));
+        if (listTag !== undefined) {
+          this.chunk.emitOpU8(OpCode.CAST_NUM, listTag, loc);
+        }
         this.operandDepth = baseDepth + 1;
         return;
       }

@@ -53,6 +53,7 @@ describe("Lambdas & Functional Collection Methods", () => {
     expect(vm.getGlobal("hasEven")).toEqual({ kind: "String", value: "yes" });
     expect(vm.getGlobal("scaled")).toEqual({
       kind: "List",
+      elemKind: "Int",
       elements: [{ kind: "Int", value: 3 }, { kind: "Int", value: 6 }, { kind: "Int", value: 9 }],
     });
   });

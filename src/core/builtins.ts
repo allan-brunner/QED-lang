@@ -131,8 +131,31 @@ export const BUILTIN_MODULES: ReadonlyMap<string, ReadonlyMap<string, SymbolEntr
         round: constSym(fn([Types.Double], Types.Int), "Rounds `x` to the nearest integer."),
         gcd: constSym(fn([Types.Int, Types.Int], Types.Int), "Greatest common divisor of two integers."),
         lcm: constSym(fn([Types.Int, Types.Int], Types.Int), "Least common multiple of two integers."),
-        min: constSym(fn([Types.Double, Types.Double], Types.Double), "Smaller of two real numbers."),
-        max: constSym(fn([Types.Double, Types.Double], Types.Double), "Larger of two real numbers."),
+        abs: overloadedSym("abs", [
+          { params: [Types.Int], returnType: Types.Int, doc: "Absolute value of an `Int`." },
+          { params: [Types.BigInt], returnType: Types.BigInt, doc: "Absolute value of a `BigInt`." },
+          { params: [Types.Float], returnType: Types.Float, doc: "Absolute value of a `Float`." },
+          { params: [Types.Double], returnType: Types.Double, doc: "Absolute value of a `Double`." },
+          { params: [Types.Complex], returnType: Types.Double, doc: "Modulus (magnitude) `√(re² + im²)` of a `Complex` number." },
+        ]),
+        sqrt: overloadedSym("sqrt", [
+          { params: [Types.Double], returnType: Types.Double, throwsType: MathErrorType, doc: "Principal real square root `√x` (throws `MathError` if `x < 0`)." },
+          { params: [Types.Complex], returnType: Types.Complex, doc: "Principal complex square root (total; never throws)." },
+        ]),
+        radians: constSym(fn([Types.Double], Types.Double), "Converts an angle from degrees to radians (`deg · π / 180`)."),
+        degrees: constSym(fn([Types.Double], Types.Double), "Converts an angle from radians to degrees (`rad · 180 / π`)."),
+        min: overloadedSym("min", [
+          { params: [Types.Int, Types.Int], returnType: Types.Int, doc: "Smaller of two `Int` values." },
+          { params: [Types.BigInt, Types.BigInt], returnType: Types.BigInt, doc: "Smaller of two `BigInt` values." },
+          { params: [Types.Float, Types.Float], returnType: Types.Float, doc: "Smaller of two `Float` values." },
+          { params: [Types.Double, Types.Double], returnType: Types.Double, doc: "Smaller of two real numbers." },
+        ]),
+        max: overloadedSym("max", [
+          { params: [Types.Int, Types.Int], returnType: Types.Int, doc: "Larger of two `Int` values." },
+          { params: [Types.BigInt, Types.BigInt], returnType: Types.BigInt, doc: "Larger of two `BigInt` values." },
+          { params: [Types.Float, Types.Float], returnType: Types.Float, doc: "Larger of two `Float` values." },
+          { params: [Types.Double, Types.Double], returnType: Types.Double, doc: "Larger of two real numbers." },
+        ]),
         hypot: constSym(fn([Types.Double, Types.Double], Types.Double), "Euclidean hypotenuse `√(x² + y²)` without intermediate overflow."),
         clamp: constSym(fn([Types.Double, Types.Double, Types.Double], Types.Double, ValueErrorType), "Clamps `x` to `[lo, hi]` (throws `ValueError` if `lo > hi`)."),
         sign: constSym(fn([Types.Double], Types.Int), "Returns `-1`, `0`, or `1` indicating the sign of `x`."),
@@ -517,8 +540,28 @@ export function getBuiltinMembers(objType: Type): BuiltinMemberInfo[] {
       { name: "drop", type: fn([Types.Int], objType), doc: "Returns a new list skipping the first `n` elements." },
       { name: "count", type: fn([fn([objType.element], Types.Boolean)], Types.Int), doc: "Counts how many elements satisfy `pred`." },
       { name: "clear", type: fn([], Types.Void), doc: "Removes all elements from the list.", mutating: true },
+      ...(isNumeric(objType.element)
+        ? (() => {
+          const isComplex =
+            objType.element.kind === "Primitive" && objType.element.name === "Complex";
+          return [
+            { name: "sum", type: objType.element, doc: "Sum of all elements (returns `0` for an empty list)." },
+            { name: "prod", type: objType.element, doc: "Product of all elements (returns `1` for an empty list)." },
+            {
+              name: "mean",
+              type: isComplex ? Types.Complex : Types.Double,
+              throwsType: MathErrorType,
+              doc: "Arithmetic mean of all elements (throws `MathError` if empty).",
+            },
+          ];
+        })()
+        : []),
       ...(isOrdered(objType.element)
-        ? [{ name: "sorted", type: fn([], objType), doc: "Returns a new list sorted in ascending order." }]
+        ? [
+          { name: "min", type: optionalOf(objType.element), doc: "Minimum element as an optional, or `None` if empty." },
+          { name: "max", type: optionalOf(objType.element), doc: "Maximum element as an optional, or `None` if empty." },
+          { name: "sorted", type: fn([], objType), doc: "Returns a new list sorted in ascending order." },
+        ]
         : []),
       { name: "sortedBy", type: fn([fn([objType.element, objType.element], Types.Boolean)], objType), doc: "Returns a new list sorted using comparator `before(a, b)`." },
       { name: "enumerate", type: fn([], { kind: "List", element: { kind: "Tuple", elements: [Types.Int, objType.element] } }), doc: "Returns a `List<(Int, T)>` of `(index, value)` pairs." },

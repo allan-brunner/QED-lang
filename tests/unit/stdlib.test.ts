@@ -7,15 +7,17 @@ function runQED(code: string, files: Record<string, string> = {}) {
   const analysis = analyze(code);
   expect(analysis.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
   const proto = new Compiler().compileProgram(analysis.ast, false, analysis);
+  const output: string[] = [];
   const vm = new VM({
     maxSteps: 200_000,
+    stdout: (line) => output.push(line.replace(/\n$/, "")),
     readFile: (p) => files[p],
     writeFile: (p, content, append) => {
       files[p] = append ? `${files[p] ?? ""}${content}` : content;
     },
   });
   vm.run(proto);
-  return { vm, files };
+  return { vm, files, output };
 }
 
 describe("Extended Stdlib (math, linalg, stats, random, io, methods)", () => {
@@ -144,6 +146,115 @@ describe("Extended Stdlib (math, linalg, stats, random, io, methods)", () => {
     expect((vm.getGlobal("dropped") as any).elements).toEqual([
       { kind: "Int", value: 15 },
       { kind: "Int", value: 30 },
+    ]);
+  });
+
+  it("supports abs, sqrt, radians, degrees, and typed min/max overloads in math", () => {
+    const { output } = runQED(`
+      import "io";
+      import "math";
+
+      let iAbs: Int = abs(-7);
+      let bAbs: BigInt = abs(-5000000000);
+      let cAbs: Double = abs(3 + 4i);
+      let rSqrt: Double = sqrt(16.0);
+      let cSqrt: Complex = sqrt(-4 + 0i);
+      let iMin: Int = min(9, 4);
+      let iMax: Int = max(-2, 5);
+      let dMin: Double = min(3, 2.5);
+
+      println("\${iAbs} \${bAbs} \${cAbs} \${rSqrt} \${cSqrt}");
+      println("\${iMin} \${iMax} \${dMin}");
+      println("\${radians(180.0) ~= π} \${degrees(π / 2.0) ~= 90.0}");
+
+      // Works as first-class callbacks
+      let mapped = [-3, 4, -5].map(abs);
+      let roots = try { [1.0, 4.0, 9.0].map(sqrt) } catch { _: MathError => [] };
+      println("\${mapped} \${roots}");
+    `);
+
+    expect(output).toEqual([
+      "7 5000000000 5 4 2i",
+      "4 5 2.5",
+      "true true",
+      "[3, 4, 5] [1, 2, 3]",
+    ]);
+  });
+
+  it("supports sum, prod, mean, min, and max on Lists including empty typed lists", () => {
+    const { output } = runQED(`
+      import "io";
+
+      let ints = [2, 3, 4];
+      println("\${ints.sum} \${ints.prod} \${ints.mean} \${ints.min ?? -1} \${ints.max ?? -1}");
+
+      let emptyInt: List<Int> = [];
+      let emptyBig: List<BigInt> = [];
+      let emptyC: List<Complex> = [];
+      let sI: Int = emptyInt.sum;
+      let pI: Int = emptyInt.prod;
+      let sB: BigInt = emptyBig.sum;
+      let pB: BigInt = emptyBig.prod;
+      let pC: Complex = emptyC.prod;
+      println("\${sI} \${pI} \${sB} \${pB} \${pC}");
+
+      // Emptying a list preserves elemKind; mean on empty throws MathError
+      let cleared = [10, 20];
+      cleared.clear();
+      let cs: Int = cleared.sum;
+      let cm = try { cleared.mean } catch { _: MathError => -1.0 };
+      println("\${cs} \${cm} \${cleared.min ?? -9}");
+
+      // Ordered non-numeric min/max
+      let words = ["zeta", "alpha", "mu"];
+      let noWords: List<String> = [];
+      println("\${words.min ?? ""} \${words.max ?? ""} \${noWords.min ?? "empty"}");
+    `);
+
+    expect(output).toEqual([
+      "9 24 3 2 4",
+      "0 1 0 1 1",
+      "0 -1 -9",
+      "alpha zeta empty",
+    ]);
+  });
+
+  it("maintains ring-buffer wrap-around, growth, indexing, and value semantics in O(1) Deque", () => {
+    const { output } = runQED(`
+      import "io";
+
+      let d: Deque<Int> = Deque();
+      // Interleave front/back pushes & pops to exercise wrap-around and resizing past capacity 8
+      for i in [0 until 20] {
+        d.pushBack(i);
+      }
+      let firstFive: List<Int> = [];
+      for _ in [0 until 5] {
+        firstFive.push(d.popFront() ?? -1);
+      }
+      for i in [100 until 106] {
+        d.pushFront(i);
+      }
+
+      // Value semantics: copy must not alias mutations
+      let copy = d;
+      copy.popBack();
+      copy[0] = 999;
+
+      println("\${firstFive}");
+      println("len=\${d.length} copyLen=\${copy.length} front=\${d.front ?? -1} back=\${d.back ?? -1}");
+      println("d0=\${d[0]} copy0=\${copy[0]} has10=\${10 in d} has0=\${0 in d}");
+
+      let sum = 0;
+      for x in d { sum += x; }
+      println("sum=\${sum}");
+    `);
+
+    expect(output).toEqual([
+      "[0, 1, 2, 3, 4]",
+      "len=21 copyLen=20 front=105 back=19",
+      "d0=105 copy0=999 has10=true has0=false",
+      "sum=795",
     ]);
   });
 });

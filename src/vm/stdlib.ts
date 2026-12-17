@@ -26,6 +26,15 @@ import {
   INT_MIN,
   INT_MAX,
   intResult,
+  coerceToKind,
+  promotedKind,
+  createDeque,
+  dequeAt,
+  dequeClear,
+  dequePopBack,
+  dequePopFront,
+  dequePushBack,
+  dequePushFront,
 } from "./ops.js";
 import { FunctionProto, NativeFn, QStruct, QValue, V } from "./value.js";
 import { loadAnalysisModule } from "./analysis.js";
@@ -298,10 +307,17 @@ function qrDecomposeReal(
 export function registerCollectionConstructors(globals: Map<string, QValue>): void {
   globals.set(
     "List",
-    native("List", (args, callLoc) => ({
-      kind: "List",
-      elements: args.length === 1 ? toIterableItems(args[0], callLoc).map(cloneValue) : [],
-    }))
+    native("List", (args, callLoc) => {
+      const src = args[0];
+      const elements = src ? toIterableItems(src, callLoc).map(cloneValue) : [];
+      const elemKind =
+        src && (src.kind === "List" || src.kind === "Vector") && src.elemKind
+          ? src.elemKind
+          : elements.length > 0 && isNumVal(elements[0])
+            ? elements[0].kind
+            : undefined;
+      return { kind: "List", elements, ...(elemKind ? { elemKind } : {}) };
+    })
   );
 
   globals.set(
@@ -335,7 +351,7 @@ export function registerCollectionConstructors(globals: Map<string, QValue>): vo
     "Deque",
     native("Deque", (args, callLoc) => ({
       kind: "Deque",
-      elements: args.length === 1 ? toIterableItems(args[0], callLoc).map(cloneValue) : [],
+      deque: createDeque(args.length === 1 ? toIterableItems(args[0], callLoc).map(cloneValue) : []),
     }))
   );
 
@@ -524,8 +540,31 @@ export function loadBuiltinModule(
         return V.double(Math.log(x) / Math.log(base));
       }));
 
-      globals.set("min", native("min", (args, callLoc) => V.double(Math.min(numArg(args[0], callLoc), numArg(args[1], callLoc)))));
-      globals.set("max", native("max", (args, callLoc) => V.double(Math.max(numArg(args[0], callLoc), numArg(args[1], callLoc)))));
+      globals.set("abs", native("abs", (args, callLoc) => {
+        if (!args[0] || !isNumVal(args[0])) throw new RuntimeError("abs expects a numeric argument.", callLoc, "ValueError");
+        return getBuiltinProp(args[0], "abs", callLoc);
+      }));
+      globals.set("sqrt", native("sqrt", (args, callLoc) => {
+        if (!args[0] || !isNumVal(args[0])) throw new RuntimeError("sqrt expects a numeric argument.", callLoc, "ValueError");
+        return getBuiltinProp(args[0], "sqrt", callLoc);
+      }));
+      globals.set("radians", u1("radians", (deg) => (deg * Math.PI) / 180));
+      globals.set("degrees", u1("degrees", (rad) => (rad * 180) / Math.PI));
+
+      const minMaxFn = (fnName: "min" | "max", pickSecond: (cmp: number) => boolean) =>
+        native(fnName, (args, callLoc) => {
+          const a = args[0];
+          const b = args[1];
+          if (!a || !b || !isNumVal(a) || !isNumVal(b) || a.kind === "Complex" || b.kind === "Complex") {
+            throw new RuntimeError(`${fnName} expects two real numeric arguments.`, callLoc, "ValueError");
+          }
+          const target = promotedKind(a, b);
+          const ca = coerceToKind(a, target, callLoc);
+          const cb = coerceToKind(b, target, callLoc);
+          return pickSecond(compareOrdered(ca, cb, callLoc)) ? cb : ca;
+        });
+      globals.set("min", minMaxFn("min", (cmp) => cmp > 0));
+      globals.set("max", minMaxFn("max", (cmp) => cmp < 0));
 
       globals.set("floor", native("floor", (args, callLoc) => intResult(Math.floor(numArg(args[0], callLoc)), callLoc)));
       globals.set("ceil", native("ceil", (args, callLoc) => intResult(Math.ceil(numArg(args[0], callLoc)), callLoc)));
@@ -1153,7 +1192,7 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
       case "push": return native("push", (args) => { obj.elements.push(cloneValue(args[0])); return V.void; });
       case "pop": return native("pop", () => obj.elements.pop() ?? V.none);
       case "contains": return native("contains", (args) => V.bool(obj.elements.some((e) => valuesEqual(e, args[0]))));
-      case "reverse": return native("reverse", () => ({ kind: "List", elements: [...obj.elements].map(cloneValue).reverse() }));
+      case "reverse": return native("reverse", () => ({ kind: "List", elements: [...obj.elements].map(cloneValue).reverse(), ...(obj.elemKind ? { elemKind: obj.elemKind } : {}) }));
       case "map":
         return native("map", (args) => ({
           kind: "List",
@@ -1177,6 +1216,7 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
           elements: obj.elements
             .filter((el) => asBoolResult(callFn(invoke, args[0], [cloneValue(el)], loc), loc))
             .map(cloneValue),
+          ...(obj.elemKind ? { elemKind: obj.elemKind } : {})
         }));
       case "reduce":
         return native("reduce", (args) => {
@@ -1210,6 +1250,7 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
         return native("appending", (args) => ({
           kind: "List",
           elements: [...obj.elements.map(cloneValue), cloneValue(args[0])],
+          ...(obj.elemKind ? { elemKind: obj.elemKind } : {})
         }));
       case "concat":
         return native("concat", (args) => {
@@ -1220,12 +1261,14 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
           return {
             kind: "List",
             elements: [...obj.elements.map(cloneValue), ...other.elements.map(cloneValue)],
+            ...(obj.elemKind ? { elemKind: obj.elemKind } : {})
           };
         });
       case "sorted":
         return native("sorted", () => ({
           kind: "List",
           elements: [...obj.elements].sort((a, b) => compareOrdered(a, b, loc)).map(cloneValue),
+          ...(obj.elemKind ? { elemKind: obj.elemKind } : {})
         }));
       case "sortedBy":
         return native("sortedBy", (args) => ({
@@ -1237,6 +1280,7 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
               return 0;
             })
             .map(cloneValue),
+          ...(obj.elemKind ? { elemKind: obj.elemKind } : {})
         }));
       case "join":
         return native("join", (args, callLoc) =>
@@ -1264,12 +1308,12 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
       case "take":
         return native("take", (args, callLoc) => {
           const n = Math.max(0, intArg(args[0], callLoc));
-          return { kind: "List", elements: obj.elements.slice(0, n).map(cloneValue) };
+          return { kind: "List", elements: obj.elements.slice(0, n).map(cloneValue), ...(obj.elemKind ? { elemKind: obj.elemKind } : {}) };
         });
       case "drop":
         return native("drop", (args, callLoc) => {
           const n = Math.max(0, intArg(args[0], callLoc));
-          return { kind: "List", elements: obj.elements.slice(n).map(cloneValue) };
+          return { kind: "List", elements: obj.elements.slice(n).map(cloneValue), ...(obj.elemKind ? { elemKind: obj.elemKind } : {}) };
         });
       case "count":
         return native("count", (args) => {
@@ -1317,6 +1361,45 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
             ],
           };
         });
+      case "sum": {
+        if (obj.elements.length === 0) return zeroOfKind(obj.elemKind);
+        let acc = obj.elements[0] as NumericValue;
+        for (let i = 1; i < obj.elements.length; i++) {
+          acc = execBinaryScalar(OpCode.ADD, acc, obj.elements[i] as NumericValue, loc);
+        }
+        return acc;
+      }
+      case "prod": {
+        if (obj.elements.length === 0) return oneOfKind(obj.elemKind);
+        let acc = obj.elements[0] as NumericValue;
+        for (let i = 1; i < obj.elements.length; i++) {
+          acc = execBinaryScalar(OpCode.MUL, acc, obj.elements[i] as NumericValue, loc);
+        }
+        return acc;
+      }
+      case "mean": {
+        if (obj.elements.length === 0) {
+          throw new RuntimeError("Cannot compute mean of an empty list.", loc, "MathError");
+        }
+        const sumVal = getBuiltinProp(obj, "sum", loc) as NumericValue;
+        return execBinaryScalar(OpCode.DIV, sumVal, V.double(obj.elements.length) as NumericValue, loc);
+      }
+      case "min": {
+        if (obj.elements.length === 0) return V.none;
+        let best = obj.elements[0];
+        for (let i = 1; i < obj.elements.length; i++) {
+          if (compareOrdered(obj.elements[i], best, loc) < 0) best = obj.elements[i];
+        }
+        return cloneValue(best);
+      }
+      case "max": {
+        if (obj.elements.length === 0) return V.none;
+        let best = obj.elements[0];
+        for (let i = 1; i < obj.elements.length; i++) {
+          if (compareOrdered(obj.elements[i], best, loc) > 0) best = obj.elements[i];
+        }
+        return cloneValue(best);
+      }
     }
   }
 
@@ -1382,16 +1465,22 @@ export function getBuiltinProp(obj: QValue, prop: string, loc: SourceLoc, invoke
   // Deque<T>
   if (obj.kind === "Deque") {
     switch (prop) {
-      case "length": return V.int(obj.elements.length);
-      case "isEmpty": return V.bool(obj.elements.length === 0);
-      case "front": return obj.elements.length > 0 ? cloneValue(obj.elements[0]) : V.none;
-      case "back": return obj.elements.length > 0 ? cloneValue(obj.elements[obj.elements.length - 1]) : V.none;
-      case "pushFront": return native("pushFront", (args) => { obj.elements.unshift(cloneValue(args[0])); return V.void; });
-      case "pushBack": return native("pushBack", (args) => { obj.elements.push(cloneValue(args[0])); return V.void; });
-      case "popFront": return native("popFront", () => obj.elements.shift() ?? V.none);
-      case "popBack": return native("popBack", () => obj.elements.pop() ?? V.none);
-      case "contains": return native("contains", (args) => V.bool(obj.elements.some((e) => valuesEqual(e, args[0]))));
-      case "clear": return native("clear", () => { obj.elements.length = 0; return V.void; });
+      case "length": return V.int(obj.deque.size);
+      case "isEmpty": return V.bool(obj.deque.size === 0);
+      case "front": return obj.deque.size > 0 ? cloneValue(dequeAt(obj.deque, 0)) : V.none;
+      case "back": return obj.deque.size > 0 ? cloneValue(dequeAt(obj.deque, obj.deque.size - 1)) : V.none;
+      case "pushFront": return native("pushFront", (args) => { dequePushFront(obj.deque, cloneValue(args[0])); return V.void; });
+      case "pushBack": return native("pushBack", (args) => { dequePushBack(obj.deque, cloneValue(args[0])); return V.void; });
+      case "popFront": return native("popFront", () => dequePopFront(obj.deque) ?? V.none);
+      case "popBack": return native("popBack", () => dequePopBack(obj.deque) ?? V.none);
+      case "contains":
+        return native("contains", (args) => {
+          for (let i = 0; i < obj.deque.size; i++) {
+            if (valuesEqual(dequeAt(obj.deque, i), args[0])) return V.bool(true);
+          }
+          return V.bool(false);
+        });
+      case "clear": return native("clear", () => { dequeClear(obj.deque); return V.void; });
     }
   }
 
