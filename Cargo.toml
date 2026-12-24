@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/qed-base",
+    "crates/qed-syntax",
+    "crates/qed-sema",
+    "crates/qed-ir",
+    "crates/qed-ide",
+    "crates/qed-cli",
+]
