@@ -1,0 +1,125 @@
+/// Affinely extended values (e.g., ℝ̄ = ℝ ∪ {-∞, +∞}) for improper integrals,
+/// interval bounds, and optimization sentinels.
+/// Prelude literals: `∞` / `+∞` -> Extended.PosInf, `-∞` -> Extended.NegInf.
+public enum Extended<T> {
+  Finite(T)
+  PosInf
+  NegInf
+
+  // --- Queries ---
+  public func isFinite: Boolean => match this {
+    Finite(_) => true
+    PosInf    => false
+    NegInf    => false
+  }
+
+  public func isInfinite: Boolean => !this.isFinite
+
+  public func finiteValue: T? => match this {
+    Finite(v) => Some(v)
+    PosInf    => None
+    NegInf    => None
+  }
+}
+
+// --- Identity, Ordering & Hashing ---
+
+extend<T> Extended<T>: Equatable where T: Equatable {
+  public static func ==(lhs: Extended<T>, rhs: Extended<T>): Boolean => match (lhs, rhs) {
+    (Finite(a), Finite(b)) => a == b
+    (PosInf, PosInf) => true
+    (NegInf, NegInf) => true
+    _ => false
+  }
+}
+
+extend<T> Extended<T>: Comparable where T: Comparable {
+  public static func <(lhs: Extended<T>, rhs: Extended<T>): Boolean => match (lhs, rhs) {
+    (NegInf, NegInf) => false
+    (NegInf, _) => true
+    (_, NegInf) => false
+    (PosInf, _) => false
+    (_, PosInf) => true
+    (Finite(a), Finite(b)) => a < b
+  }
+}
+
+extend<T> Extended<T>: Hashable where T: Hashable {
+  public func hash: Int => match this {
+    Finite(v) => v.hash
+    PosInf => 0x7FFF_FFFF_FFFF_FF01
+    NegInf => 0x7FFF_FFFF_FFFF_FF02
+  }
+}
+
+// --- Extended Real Arithmetic ---
+
+extend<T> Extended<T> where T: Field, T: Comparable {
+  public static prefix func -(x: Extended<T>): Extended<T> => match x {
+    Finite(v) => Finite(-v)
+    PosInf => NegInf
+    NegInf => PosInf
+  }
+
+  public static func +(lhs: Extended<T>, rhs: Extended<T>): Extended<T> throws MathError =>
+    match (lhs, rhs) {
+      (Finite(a), Finite(b)) => Finite(a + b)
+      (PosInf, NegInf) => throw MathError("Indeterminate form: ∞ - ∞")
+      (NegInf, PosInf) => throw MathError("Indeterminate form: -∞ + ∞")
+      (PosInf, _) => PosInf
+      (_, PosInf) => PosInf
+      (NegInf, _) => NegInf
+      (_, NegInf) => NegInf
+    }
+
+  public static func -(lhs: Extended<T>, rhs: Extended<T>): Extended<T> throws MathError =>
+    lhs + (-rhs)
+
+  public static func *(lhs: Extended<T>, rhs: Extended<T>): Extended<T> throws MathError =>
+    match (lhs, rhs) {
+      (Finite(a), Finite(b)) => Finite(a * b)
+      (Finite(a), PosInf) | (PosInf, Finite(a)) => {
+        if a == T.zero { throw MathError("Indeterminate form: 0 * ∞") }
+        return a > T.zero ? PosInf : NegInf
+      }
+      (Finite(a), NegInf) | (NegInf, Finite(a)) => {
+        if a == T.zero { throw MathError("Indeterminate form: 0 * -∞") }
+        return a > T.zero ? NegInf : PosInf
+      }
+      (PosInf, PosInf) | (NegInf, NegInf) => PosInf
+      (PosInf, NegInf) | (NegInf, PosInf) => NegInf
+    }
+
+  public static func /(lhs: Extended<T>, rhs: Extended<T>): Extended<T> throws MathError =>
+    match (lhs, rhs) {
+      (Finite(a), Finite(b)) => Finite(a / b)
+      (Finite(_), PosInf) | (Finite(_), NegInf) => Finite(T.zero)
+      (PosInf, Finite(b)) => {
+        if b == T.zero { throw MathError("Division by zero") }
+        return b > T.zero ? PosInf : NegInf
+      }
+      (NegInf, Finite(b)) => {
+        if b == T.zero { throw MathError("Division by zero") }
+        return b > T.zero ? NegInf : PosInf
+      }
+      _ => throw MathError("Indeterminate form: ∞ / ∞")
+    }
+}
+
+// --- Display ---
+
+extend<T> Extended<T>: Display where T: Display {
+  public func toString: String => match this {
+    Finite(v) => v.toString
+    PosInf => "∞"
+    NegInf => "-∞"
+  }
+}
+
+extend<T> Extended<T>: LatexDisplay where T: LatexDisplay {
+  public func toLatex: String => match this {
+    Finite(v) => v.toLatex
+    PosInf => "\\infty"
+    NegInf => "-\\infty"
+  }
+}

@@ -1,0 +1,182 @@
+/// 64-bit complex number (ℂ = re + im·i) with strictly finite components.
+public struct Complex {
+  public let re: Double
+  public let im: Double
+
+  public static const i: Complex = Complex(0.0, 1.0)
+
+  // --- Constructors ---
+  public func init(re: Double, im: Double = 0.0) {
+    this.re = re
+    this.im = im
+  }
+
+  /// Constructs a complex number from polar coordinates.
+  public static func polar(r: Double, theta: Double[rad]): Complex {
+    let t = theta.raw
+    return Complex(r * Complex._cos(t), r * Complex._sin(t))
+  }
+
+  // --- Low-level core math hooks ---
+  @intrinsic("math.sin") private static func _sin(x: Double): Double
+  @intrinsic("math.cos") private static func _cos(x: Double): Double
+  @intrinsic("math.exp") private static func _exp(x: Double): Double
+  @intrinsic("math.ln") private static func _ln(x: Double): Double throws MathError
+  @intrinsic("math.atan2") private static func _atan2(y: Double, x: Double): Double
+  @intrinsic("math.hypot") private static func _hypot(x: Double, y: Double): Double
+
+  // --- Properties ---
+  public func normSquared: Double => this.re * this.re + this.im * this.im
+  public func conj: Complex => Complex(this.re, -this.im)
+  public func isReal: Boolean => this.im == 0.0
+  public func isImaginary: Boolean => this.re == 0.0 && this.im != 0.0
+
+  /// Principal argument in (-π, π] radians; undefined at 0 + 0i.
+  public func arg: Double[rad] throws MathError {
+    if this.re == 0.0 && this.im == 0.0 {
+      throw MathError("Argument is undefined for 0 + 0i")
+    }
+    return Complex._atan2(this.im, this.re).as[rad]
+  }
+
+  // --- Exponentiation ---
+  public static func **(base: Complex, exp: Int): Complex throws MathError {
+    if exp == 0 { return Complex.one }
+    if exp < 0 {
+        return base.inv ** (-exp)
+    }
+    var result = Complex.one
+    var b = base
+    var e = exp
+    while e > 0 {
+      if (e & 1) == 1 { result = result * b }
+      e = e >> 1
+      if e > 0 { b = b * b }
+    }
+    return result
+  }
+
+  /// Principal complex power: z^w = exp(w * ln(z)).
+  public static func **(base: Complex, exp: Complex): Complex throws MathError {
+    if base == Complex.zero {
+      if exp == Complex.zero { return Complex.one }
+      if exp.re > 0.0 { return Complex.zero }
+      throw MathError("Zero cannot be raised to a complex power with Re(exp) <= 0")
+    }
+    let lnR = Complex._ln(base.norm)
+    let theta = base.arg.raw
+    // w * ln(z) = (w.re + i*w.im) * (lnR + i*theta)
+    let pRe = exp.re * lnR - exp.im * theta
+    let pIm = exp.re * theta + exp.im * lnR
+    let mag = Complex._exp(pRe)
+    return Complex(mag * Complex._cos(pIm), mag * Complex._sin(pIm))
+  }
+}
+
+// --- Identity & Approximate Equality ---
+
+extend Complex: Equatable {
+  public static func ==(lhs: Complex, rhs: Complex): Boolean =>
+    lhs.re == rhs.re && lhs.im == rhs.im
+}
+
+extend Complex: ApproxEquatable {
+  /// Hybrid relative + absolute approximate equality in ℂ:
+  /// |lhs - rhs| <= tol * max(|lhs|, |rhs|, 1.0)
+  public static func ~=(lhs: Complex, rhs: Complex, tol: Double = 1e-9): Boolean {
+    if tol < 0.0 { return false }
+    if lhs == rhs { return true }
+    let scale = lhs.norm.max(rhs.norm).max(1.0)
+    return (lhs - rhs).norm <= tol * scale
+  }
+}
+
+// --- Algebraic, Normed & Field Hierarchy ---
+
+extend Complex: Normed {
+  public func norm: Double => Complex._hypot(this.re, this.im)
+}
+
+extend Complex: Additive {
+  public static func +(lhs: Complex, rhs: Complex): Complex =>
+    Complex(lhs.re + rhs.re, lhs.im + rhs.im)
+
+  public static func -(lhs: Complex, rhs: Complex): Complex =>
+    Complex(lhs.re - rhs.re, lhs.im - rhs.im)
+}
+
+extend Complex: Numeric {
+  public type Magnitude = Double
+
+  public static const zero: Complex = Complex(0.0, 0.0)
+  public static const one: Complex = Complex(1.0, 0.0)
+
+  public static func *(lhs: Complex, rhs: Complex): Complex =>
+    Complex(
+      lhs.re * rhs.re - lhs.im * rhs.im,
+      lhs.re * rhs.im + lhs.im * rhs.re
+    )
+
+  public func abs: Double => this.norm
+}
+
+extend Complex: Signed {
+  public static prefix func -(x: Complex): Complex =>
+    Complex(-x.re, -x.im)
+
+  public func sign: Complex {
+    if this == Complex.zero { return Complex.zero }
+    try {
+      return Complex(this.re / n, this.im / n)
+    } catch {
+      _: MathError => return Complex.zero
+    }
+  }
+}
+
+extend Complex: Field {
+  /// Overflow-safe complex division.
+  public static func /(lhs: Complex, rhs: Complex): Complex throws MathError {
+    if rhs.re == 0.0 && rhs.im == 0.0 {
+      throw MathError("Division by zero")
+    }
+    if rhs.im.abs <= rhs.re.abs {
+      let r = rhs.im / rhs.re
+      let denom = rhs.re + rhs.im * r
+      return Complex(
+        (lhs.re + lhs.im * r) / denom,
+        (lhs.im - lhs.re * r) / denom
+      )
+    } else {
+      let r = rhs.re / rhs.im
+      let denom = rhs.im + rhs.re * r
+      return Complex(
+        (lhs.re * r + lhs.im) / denom,
+        (lhs.im * r - lhs.re) / denom
+      )
+    }
+  }
+
+  public func inv: Complex throws MathError => Complex.one / this
+}
+
+// --- Display ---
+
+extend Complex: Display {
+  public func toString: String {
+    if this.im == 0.0 { return this.re.toString }
+    if this.re == 0.0 {
+      if this.im ==  1.0 { return "i" }
+      if this.im == -1.0 { return "-i" }
+      return "${this.im}i"
+    }
+    let op = this.im < 0.0 ? " - " : " + "
+    let absIm = this.im.abs
+    let imPart = absIm == 1.0 ? "i" : "${absIm}i"
+    return "${this.re}${op}${imPart}"
+  }
+}
+
+extend Complex: LatexDisplay {
+  public func toLatex: String => this.toString
+}

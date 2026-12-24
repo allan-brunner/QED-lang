@@ -1,0 +1,219 @@
+/// Exact reduced rational number (ℚ) backed by arbitrary-precision Ints.
+/// Invariants: den > 0, gcd(|num|, den) == 1, and zero is always 0/1.
+public struct Rational {
+  public let num: Int
+  public let den: Int
+  
+  // --- Parsing ---
+  @intrinsic("rational.parse")
+  public static func parse(s: String): Rational throws ValueError
+  
+  // --- Constructors ---
+  private func init(uncheckedNum: Int, uncheckedDen: Int) {
+    this.num = uncheckedNum
+    this.den = uncheckedDen
+  }
+  
+  public func init(num: Int, den: Int = 1) throws MathError {
+    if den == 0 {
+      throw MathError("Denominator cannot be zero")
+    }
+    
+    if num == 0 {
+      this.num = 0
+      this.den = 1
+      return
+    }
+    
+    let s = den.sign
+    let n = num * s
+    let d = den * s
+    let g = n.abs.gcd(d)
+    this.num = n div g
+    this.den = d div g
+  }
+  
+  private static func reducePositive(num: Int, den: Int): Rational {
+    if num == 0 { return Rational.zero }
+    let g = num.abs.gcd(den)
+    return Rational(uncheckedNum: num div g, uncheckedDen: den div g)
+  }
+  
+  public static func fromInt(num: Int): Rational => 
+    Rational(uncheckedNum: num, uncheckedDen: 1)
+  
+  @intrinsic("rational.fromDouble")
+  public static func fromDouble(d: Double): Rational
+  
+  // --- Properties and rounding ---
+  public func isInteger: Boolean => this.den == 1
+  
+  public func floor: Int => this.num div this.den
+    
+  public func ceil: Int => this.num % this.den == 0 ? this.floor : this.floor + 1
+  
+  public func trunc: Int =>
+    this.num ≥ 0 ? this.floor : this.ceil
+    
+  /// Round to nearest integer and ties to even.
+  public func round: Int {
+    let twoRem = 2 * (this.num % this.den)
+    if twoRem < this.den { return this.floor }
+    if twoRem > this.den { return this.ceil }
+    let f = this.floor
+    return f.isEven ? f : f + 1
+  }
+  
+  // -- Exponentiation
+  public static func **(base: Rational, exp: Int): Rational throws MathError {
+    if exp == 0 { return Rational.one }
+    if exp < 0 {
+      if base.num == 0 {
+        throw MathError("Zero cannot be raised to a negative power")
+      }
+      return base.inv ** (-exp)
+    }
+    // Because gcd(|num|, den) == 1, num**exp and den**exp are already coprimes.
+    return Rational(uncheckedNum: base.num ** exp, uncheckedDen: base.den ** exp)
+  }
+
+  /// Mathematical fractional part: this - floor(this), always in [0, 1).
+  public func fract: Rational => this - Rational.fromInt(this.floor)
+  
+  // --- Conversions ---
+  public func toInt: Int throws MathError {
+    if !this.isInteger {
+      throw MathError("Rational is not an exact integer; use floor, ceil, trunc or round")
+    }
+    return this.num
+  }
+  
+  @intrinsic("rational.toDouble")
+  public func toDouble: Double throws MathError
+  
+  public func toComplex: Complex throws MathError => Complex(this.toDouble, 0.0)
+}
+
+// --- Identity, Ordering & Hashing ---
+
+extend Rational: Equatable {
+  public static func ==(lhs: Rational, rhs: Rational): Boolean =>
+    lhs.num == rhs.num && lhs.den == rhs.den
+}
+
+extend Rational: Comparable {
+  public static func <(lhs: Rational, rhs: Rational): Boolean =>
+    lhs.num * rhs.den < rhs.num * lhs.den
+}
+
+extend Rational: Hashable {
+  public func hash: Int {
+    if this.den == 1 { return this.num.hash }
+    // Mask to 63 bits so combining never promotes to a heap BigInt
+    return (this.num.hash * 31 + this.den.hash) & 0x7FFF_FFFF_FFFF_FFFF
+  }
+}
+
+extend Rational: ApproxEquatable {
+  /// Hybrid relative + absolute approximate equality:
+  /// |lhs - rhs| <= tol * max(|lhs|, |rhs|, 1)
+  public static func ~=(lhs: Rational, rhs: Rational, tol: Double = 1e-9): Boolean {
+    if tol < 0.0 { return false }
+    if lhs == rhs { return true }
+    let diff = (lhs - rhs).abs
+    let scale = lhs.abs.max(rhs.abs).max(Rational.one)
+    return diff <= Rational.fromDouble(tol) * scale
+  }
+}
+
+// --- Algebraic & Field Hierarchy ---
+
+extend Rational: Additive {
+  public static func +(lhs: Rational, rhs: Rational): Rational {
+    let g = lhs.den.gcd(rhs.den)
+    let num = lhs.num * (rhs.den div g) + rhs.num * (lhs.den div g)
+    let den = (lhs.den div g) * rhs.den
+    return Rational.reducePositive(num, den)
+  }
+
+  public static func -(lhs: Rational, rhs: Rational): Rational {
+    let g = lhs.den.gcd(rhs.den)
+    let num = lhs.num * (rhs.den div g) - rhs.num * (lhs.den div g)
+    let den = (lhs.den div g) * rhs.den
+    return Rational.reducePositive(num, den)
+  }
+}
+
+extend Rational: Numeric {
+  public type Magnitude = Rational
+
+  public static const zero: Rational = Rational(uncheckedNum: 0, uncheckedDen: 1)
+  public static const one: Rational  = Rational(uncheckedNum: 1, uncheckedDen: 1)
+
+  public static func *(lhs: Rational, rhs: Rational): Rational {
+    if lhs.num == 0 || rhs.num == 0 { return Rational.zero }
+    let g1 = lhs.num.abs.gcd(rhs.den)
+    let g2 = rhs.num.abs.gcd(lhs.den)
+    return Rational(
+      uncheckedNum: (lhs.num div g1) * (rhs.num div g2),
+      uncheckedDen: (lhs.den div g2) * (rhs.den div g1)
+    )
+  }
+
+  public func abs: Rational =>
+    Rational(uncheckedNum: this.num.abs, uncheckedDen: this.den)
+}
+
+extend Rational: Signed {
+  public static prefix func -(x: Rational): Rational =>
+    Rational(uncheckedNum: -x.num, uncheckedDen: x.den)
+
+  public func sign: Rational {
+    if this.num < 0 { return Rational(uncheckedNum: -1, uncheckedDen: 1) }
+    if this.num > 0 { return Rational.one }
+    return Rational.zero
+  }
+}
+
+extend Rational: Modulo {
+  public static func %(lhs: Rational, rhs: Rational): Rational throws MathError {
+    if rhs.num == 0 {
+      throw MathError("Modulo by zero")
+    }
+    let absRhs = rhs.abs
+    let q = (lhs / absRhs).floor
+    return lhs - absRhs * Rational.fromInt(q)
+  }
+}
+
+extend Rational: Field {
+  public func inv: Rational throws MathError {
+    if this.num == 0 {
+      throw MathError("Cannot invert zero")
+    }
+    let s = this.num.sign
+    return Rational(uncheckedNum: this.den * s, uncheckedDen: this.num * s)
+  }
+
+  public static func /(lhs: Rational, rhs: Rational): Rational throws MathError {
+    if rhs.num == 0 {
+      throw MathError("Division by zero")
+    }
+    return lhs * rhs.inv
+  }
+}
+
+// --- Display ---
+
+extend Rational: Display {
+  public func toString: String =>
+    this.den == 1 ? this.num.toString : "${this.num}/${this.den}"
+}
+
+extend Rational: LatexDisplay {
+  public func toLatex: String {
+    if this.den == 1 { return this.num.toString }
+    if this.num < 0 { return "-\\frac{${-this.num}}{${this.den}}" }
+    return "\\frac{${this.num}}{${this.den}}"
+  }
+}

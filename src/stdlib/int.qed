@@ -1,0 +1,167 @@
+/// Arbitrary-precision signed integer (ℤ).
+/// Stored unboxed in 64 bits when small; promotes seamlessly when larger.
+@primitive("int")
+public struct Int {
+  // --- Parsing ---
+  @intrinsic("int.parse")
+  public static func parse(s: String, radix: Int = 10): Int throws ValueError
+
+  // --- Properties & number-theory helpers ---
+  public func isEven: Boolean => (this & 1) == 0
+  public func isOdd: Boolean => (this & 1) == 1
+
+  @intrinsic("int.bitLength")
+  public func bitLength: Int
+
+  public func gcd(other: Int): Int {
+    var a = this.abs
+    var b = other.abs
+    while b != 0 {
+      // Safe: `b != 0` is guaranteed by the loop condition
+      let r = a % b   // uses non-zero prover or internal _modUnchecked
+      a = b
+      b = r
+    }
+    return a
+  }
+
+  /// Modular exponentiation
+  public func powMod(exp: Int, modulus: Int): Int throws MathError {
+    if modulus <= 0 {
+      throw MathError("Modulus must be strictly positive")
+    }
+    if exp < 0 {
+      throw MathError("Negative exponent is not supported in powMod")
+    }
+    if modulus == 1 { return 0 }
+    
+    var result = 1
+    var b = this % modulus
+    var e = exp
+    while e > 0 {
+      if (e & 1) == 1 { result = (result * b) % modulus }
+      e = e >> 1
+      if e > 0 { b = (b * b) % modulus }
+    }
+    return result
+  }
+
+  // --- Exact division (Int / Int -> Rational) ---
+  public static func /(lhs: Int, rhs: Int): Rational throws MathError {
+    return Rational(lhs, rhs)
+  }
+
+  // --- Exponentiation by squaring ---
+  public static func **(base: Int, exp: Int): Int throws MathError {
+    if exp < 0 {
+      throw MathError("Negative exponent on Int; convert to Rational or Double first")
+    }
+    var result = 1
+    var b = base
+    var e = exp
+    while e > 0 {
+      if (e & 1) == 1 { result *= b }
+      e >>= 1
+      if e > 0 { b *= b }
+    }
+    return result
+  }
+
+  // --- Conversions ---
+  public func toRational: Rational => Rational.fromInt(this)
+
+  /// Converts to finite Double; throws MathError if |this| exceeds Double.max
+  @intrinsic("int.toDouble")
+  public func toDouble: Double throws MathError
+
+  public func toComplex: Complex throws MathError => Complex(this.toDouble, 0.0)
+}
+
+// --- Identity, Ordering and Hashing ---
+
+extend Int: Equatable {
+  @intrinsic("int.eq") public static func ==(lhs: Int, rhs: Int): Boolean
+}
+
+extend Int: Comparable {
+  @intrinsic("int.lt") public static func <(lhs: Int, rhs: Int): Boolean
+}
+
+extend Int: Hashable {
+  @intrinsic("int.hash") public func hash: Int
+}
+
+extend Int: ApproxEquatable {
+  /// Hybrid relative + absolute approximate equality:
+  /// |lhs - rhs| <= tol * max(|lhs|, |rhs|, 1)
+  public static func ~=(lhs: Int, rhs: Int, tol: Double = 1e-9): Boolean {
+    if tol < 0.0 { return false }
+    if lhs == rhs { return true }
+    let diff = Rational.fromInt((lhs - rhs).abs)
+    let scale = Rational.fromInt(lhs.abs.max(rhs.abs).max(1))
+    return diff <= Rational.fromDouble(tol) * scale
+  }
+}
+
+// --- Algebraic and Integer hierarchy ---
+
+extend Int: Additive {
+  @intrinsic("int.add") public static func +(lhs: Int, rhs: Int): Int
+  @intrinsic("int.sub") public static func -(lhs: Int, rhs: Int): Int
+}
+
+extend Int: Numeric {
+  public type Magnitude = Int
+
+  public static const zero: Int = 0
+  public static const one: Int = 1
+
+  @intrinsic("int.mul") public static func *(lhs: Int, rhs: Int): Int
+  public func abs: Int => this < 0 ? -this : this
+}
+
+extend Int: Signed {
+  @intrinsic("int.neg") public static prefix func -(x: Int): Int
+
+  public func sign: Int {
+    if this < 0 { return -1 }
+    if this > 0 { return 1 }
+    return 0
+  }
+}
+
+extend Int: Modulo {
+  @intrinsic("int.mod") public static func %(lhs: Int, rhs: Int): Int throws MathError
+}
+
+extend Int: Integer {
+  @intrinsic("int.div") public static infix func div(lhs: Int, rhs: Int): Int throws MathError
+
+  @intrinsic("int.bitAnd") public static func &(lhs: Int, rhs: Int): Int
+  @intrinsic("int.bitOr") public static func |(lhs: Int, rhs: Int): Int
+  @intrinsic("int.bitXor") public static func ^(lhs: Int, rhs: Int): Int
+  @intrinsic("int.bitNot") public static prefix func ~(x: Int): Int
+  @intrinsic("int.shl") public static func <<(lhs: Int, rhs: Int): Int throws MathError
+  @intrinsic("int.shr") public static func >>(lhs: Int, rhs: Int): Int throws MathError
+
+  public static postfix func !(n: Int): Int throws MathError {
+    if n < 0 {
+      throw MathError("Factorial is undefined for negative integers")
+    }
+    var result = 1
+    for k in [2 to n] {
+      result *= k
+    }
+    return result
+  }
+}
+
+// --- Display ---
+
+extend Int: Display {
+  @intrinsic("int.toString") public func toString: String
+}
+
+extend Int: LatexDisplay {
+  public func toLatex: String => this.toString
+}

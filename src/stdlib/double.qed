@@ -1,0 +1,102 @@
+/// 64-bit IEEE 754 floating-point real number (ℝ) with a strict finite invariant.
+/// Silent NaN and ±Infinity are forbidden; domain violations throw MathError.
+@primitive("f64")
+public struct Double {
+  public static const min: Double = -1.7976931348623157e308
+  public static const max: Double = 1.7976931348623157e308
+  public static const minPositive: Double = 2.2250738585072014e-308
+  public static const epsilon: Double = 2.220446049250313e-16
+
+  // --- Parsing ---
+  /// Invariant: `NaN`, `inf` and `Infinity` throws `ValueError` because `Double` is finite.
+  @intrinsic("double.parse")
+  public static func parse(s: String): Double throws ValueError
+
+  // --- Rounding & Parts ---
+  @intrinsic("double.floor") public func floor: Int
+  @intrinsic("double.ceil") public func ceil: Int
+  @intrinsic("double.trunc") public func trunc: Int
+  @intrinsic("double.round") public func round: Int
+  @intrinsic("double.fract") public func fract: Double
+
+  // --- Exponentiation ---
+  @intrinsic("double.powInt")
+  public static func **(base: Double, exp: Int): Double throws MathError
+
+  @intrinsic("double.pow")
+  public static func **(base: Double, exp: Double): Double throws MathError
+
+  // --- Conversions ---
+  public func toRational: Rational => Rational.fromDouble(this)
+  public func toComplex: Complex => Complex(this, 0.0)
+}
+
+// --- Identity & Ordering ---
+
+extend Double: Equatable {
+  @intrinsic("double.eq") public static func ==(lhs: Double, rhs: Double): Boolean
+}
+
+extend Double: Comparable {
+  @intrinsic("double.lt") public static func <(lhs: Double, rhs: Double): Boolean
+}
+
+extend Double: ApproxEquatable {
+  /// Hybrid relative + absolute approximate equality:
+  /// |lhs - rhs| <= tol * max(|lhs|, |rhs|, 1.0)
+  public static func ~=(lhs: Double, rhs: Double, tol: Double = 1e-9): Boolean {
+    if tol < 0.0 { return false }
+    if lhs == rhs { return true }
+    let scale = lhs.abs.max(rhs.abs).max(1.0)
+    return (lhs - rhs).abs <= tol * scale
+  }
+}
+
+// --- Algebraic & Field Hierarchy ---
+
+extend Double: Additive {
+  @intrinsic("double.add") public static func +(lhs: Double, rhs: Double): Double
+  @intrinsic("double.sub") public static func -(lhs: Double, rhs: Double): Double
+}
+
+extend Double: Numeric {
+  public type Magnitude = Double
+
+  public static const zero: Double = 0.0
+  public static const one: Double  = 1.0
+
+  @intrinsic("double.mul") public static func *(lhs: Double, rhs: Double): Double
+  @intrinsic("double.abs") public func abs: Double
+}
+
+extend Double: Signed {
+  @intrinsic("double.neg") public static prefix func -(x: Double): Double
+
+  public func sign: Double {
+    if this < 0.0 { return -1.0 }
+    if this > 0.0 { return  1.0 }
+    return 0.0
+  }
+}
+
+extend Double: Modulo {
+  @intrinsic("double.mod")
+  public static func %(lhs: Double, rhs: Double): Double throws MathError
+}
+
+extend Double: Field {
+  @intrinsic("double.div")
+  public static func /(lhs: Double, rhs: Double): Double throws MathError
+
+  public func inv: Double throws MathError => 1.0 / this
+}
+
+// --- Display ---
+
+extend Double: Display {
+  @intrinsic("double.toString") public func toString: String
+}
+
+extend Double: LatexDisplay {
+  public func toLatex: String => this.toString
+}
