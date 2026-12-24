@@ -1,0 +1,104 @@
+public trait Equatable {
+  public static func ==(lhs: Self, rhs: Self): Boolean
+  public static func !=(lhs: Self, rhs: Self): Boolean => !(lhs == rhs)
+}
+
+public trait Comparable: Equatable {
+  public static func <(lhs: Self, rhs: Self): Boolean
+
+  public static func <=(lhs: Self, rhs: Self): Boolean => (lhs < rhs) || (lhs == rhs)
+  public static func >(lhs: Self, rhs: Self): Boolean  => rhs < lhs
+  public static func >=(lhs: Self, rhs: Self): Boolean => !(lhs < rhs)
+
+  public func min(other: Self): Self => this < other ? this : other
+  public func max(other: Self): Self => this > other ? this : other
+  public func clamp(lo: Self, hi: Self): Self {
+    if this < lo { return lo }
+    if this > hi { return hi }
+    return this
+  }
+}
+
+public trait Hashable: Equatable {
+  public func hash: Int
+}
+
+public trait ApproxEquatable {
+  /// Approximate equality (`a ≈ b` or `a ~= b`, with optional `within tol`).
+  public static func ~=(lhs: Self, rhs: Self, tol: Double = 1e-9): Boolean
+}
+
+public trait Display {
+  public func toString: String
+}
+
+public trait LatexDisplay {
+  public func toLatex: String
+}
+
+public trait Error: Display {
+  public func message: String
+  public func toString: String => this.message
+}
+
+public trait Additive {
+  public static func +(lhs: Self, rhs: Self): Self
+  public static func -(lhs: Self, rhs: Self): Self
+}
+
+public trait Modulo {
+  public static func %(lhs: Self, rhs: Self): Self throws MathError
+}
+
+public trait Numeric: Additive, Equatable {
+  public type Magnitude: Comparable
+
+  public static const zero: Self
+  public static const one: Self
+
+  public static func *(lhs: Self, rhs: Self): Self
+  public func abs: Magnitude
+}
+
+public trait Signed: Numeric {
+  public static prefix func -(x: Self): Self
+  public func sign: Self
+}
+
+public trait Integer: Signed, Comparable, Hashable, Modulo {
+  public static infix func div(lhs: Self, rhs: Self): Self throws MathError
+  public static func &(lhs: Self, rhs: Self): Self
+  public static func |(lhs: Self, rhs: Self): Self
+  public static func ^(lhs: Self, rhs: Self): Self
+  public static prefix func ~(x: Self): Self
+  public static func <<(lhs: Self, rhs: Int): Self throws MathError
+  public static func >>(lhs: Self, rhs: Int): Self throws MathError
+  public static postfix func !(n: Self): Self throws MathError
+}
+
+public trait Field: Signed, ApproxEquatable {
+  public static func /(lhs: Self, rhs: Self): Self throws MathError
+  public func inv: Self throws MathError => Self.one / this
+}
+
+public trait Normed {
+  public func norm: Double
+  public func isUnit: Boolean => this.norm ≈ 1.0
+}
+
+public trait Iterable {
+  public type Element
+  public type Iter: Iterator where Iter.Element == Element
+
+  public func iter: Iter
+}
+
+public trait Iterator {
+  public type Element
+  public mutating func next(): Element?
+}
+
+public trait Collection: Iterable {
+  public func length: Int
+  public func isEmpty: Boolean => this.length == 0
+}
